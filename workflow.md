@@ -9,20 +9,34 @@ Repository setup
 1. Ensure taking pull from remotes:
    - origin: my fork
    - upstream: https://github.com/MorpheApp/morphe-patches.git
-2. Sync main:
+2. Sync and prepare main locally (do not push main yet):
    - git fetch upstream --tags
    - git fetch origin --tags
+   - Some older tag names point to different commits on upstream and origin. If a fetch reports
+     `would clobber existing tag`, do not use `--force`, delete tags, or rewrite the fork's existing
+     remote tags. Inspect the reported names and preserve origin's established tags.
+   - Verify that both main branch refs and the new stable upstream tag were fetched despite any old
+     tag collisions. For this update, compare `git rev-parse upstream/main` with
+     `git ls-remote upstream refs/heads/main`, and inspect `git show v2.5.0 --no-patch` against
+     `git ls-remote upstream refs/tags/v2.5.0` (including the peeled `^{}` ref for annotated tags).
+     If needed, fetch the branch with `git fetch upstream main --no-tags` and a missing new tag with
+     `git fetch upstream tag v2.5.0`; fetch origin's branch with `git fetch origin main --no-tags`.
    - git checkout main
    - git merge --ff-only origin/main   (pick up the last `chore: Release` commit made by CI)
    - git merge upstream/main           (a plain merge is required; --ff-only fails because the fork carries its own commits)
-   - git push origin main
+   - Resolve conflicts, verify the defaults below, and update CHANGELOG.md and this file as needed.
+   - Commit the merge and any defaults fixes before continuing.
 3. Push upstream's new stable tags to the fork BEFORE pushing main:
    - git tag --merged main | grep -v -- "-dev" | sort -V   (compare against `git ls-remote --tags origin`)
+   - PowerShell equivalent: `git tag --merged main --sort=version:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' }`
    - git push origin vX.Y.Z ...
    - Why: semantic-release derives the next version from the newest stable tag present on origin.
      Without upstream's tags the fork would re-release an already-used upstream version number and
      the release notes would replay every upstream commit since the fork's last tag.
    - Never push the `-dev` prerelease tags; the fork only releases from `main`.
+4. After the missing stable tags are present on origin, push the prepared main branch:
+   - git push origin main
+   - This push starts the fork release workflow. Do not push main before step 3.
 
 Recurring merge conflicts (and how they are resolved)
 - `.github/workflows/release.yml` — keep the fork's `github.repository == 'MorpheApp/morphe-patches'` +
@@ -37,10 +51,10 @@ Recurring merge conflicts (and how they are resolved)
   regenerated during the release.
 - `gradle.properties` — take upstream's `version`; `gradle-semantic-release-plugin` bumps it anyway.
 - Source/string conflicts — keep upstream's identifiers and structure, re-apply only the fork's
-  default values and display text. Example: upstream renamed
-  `morphe_external_downloader_flyout_button` to `morphe_external_downloader_flyout_menu`; the fork
-  keeps the new name and only re-applies `morphe_external_downloader = TRUE` and the
-  `com.video.fun.app` package default.
+  default values and display text. For the current downloader use `morphe_download_mode = DEFAULT`,
+  `morphe_external_downloader_overlay_button = TRUE`, and the `com.video.fun.app` package default.
+  The old `morphe_external_downloader` and `morphe_external_downloader_action_button` settings are
+  deprecated migration keys; do not restore them as active settings or change their FALSE defaults.
 - `.releaserc` vs `.releaserc.js` — upstream ships `.releaserc` (JSON); the fork **deleted** it and
   ships `.releaserc.js` instead so the backmerge plugin can be added conditionally. A plain merge
   keeps the deletion silently as long as upstream leaves `.releaserc` untouched. If upstream ever
@@ -72,7 +86,7 @@ Global patch behavior
 YouTube defaults to enforce
 1. MORPHE Youtube package name
    - Set MORPHE_YOUTUBE_PACKAGE_NAME to com.google.android.apps.youtube.kids in morphe-patches\patches\src\main\kotlin\app\morphe\patches\youtube\misc\gms\Constants.kt
-   
+
 2. External downloader
    - Disable Override download action button. morphe_download_mode = DownloadMode.DEFAULT
    - Enable show external download button.(morphe_external_downloader_overlay_button = true)
@@ -80,6 +94,8 @@ YouTube defaults to enforce
    - Note: upstream v1.48.0 refactored downloads into `morphe_download_mode` (DEFAULT | IN_APP | EXTERNAL)
      and `morphe_external_downloader_overlay_button`. The fork keeps `DOWNLOAD_MODE = DownloadMode.DEFAULT`
      and sets `EXTERNAL_DOWNLOADER_OVERLAY_BUTTON = true` and `EXTERNAL_DOWNLOADER_PACKAGE_NAME = "com.video.fun.app"`.
+   - Keep the deprecated `morphe_external_downloader` and `morphe_external_downloader_action_button`
+     migration keys at their upstream FALSE defaults; they no longer control the current UI.
 
 3. Player
    - Enable hide endscreen cards button.(morphe_hide_end_screen_cards = true)
@@ -125,6 +141,8 @@ YouTube defaults to enforce
 
 10. Miscellaneous
    - (Obsolete) `morphe_announcements` was removed upstream as of v2.2.0 - the entire announcements patch and setting were deleted, so there is nothing to enforce. Kept here only so the item is not re-added by mistake.
+   - Keep its replacement update notice disabled: `morphe_patches_update_notice = UpdateNoticeType.OFF`
+     (`SharedSettings.PATCHES_UPDATE_NOTICE`). Do not restore the removed announcements setting.
 
 11. Settings entry name (upstream v1.41.0)
    - Upstream added `morphe_settings_name` (SharedSettings.SETTINGS_NAME, default "DEFAULT") plus the
@@ -134,11 +152,12 @@ YouTube defaults to enforce
 
 12. About
    - Hide the About section inside Premium Settings/Extra settings. ("About" button located above "Ads" button.i want to hide the button because it is not useful for me.)
-   - Implemented by deleting the `preferences += NonInteractivePreference("morphe_settings_screen_00_about", ...)`
-     block from `patches/src/main/kotlin/app/morphe/patches/youtube/misc/settings/SettingsPatch.kt`.
-     Note: keep the `NonInteractivePreference` import as upstream v2.0.0 uses it for `morphe_settings_new_indicator_days` in `PreferenceScreen.MISC`.
-     Leave the `morphe_settings_screen_00_about*` drawables in the `copyResources` list; they are
-     harmless and removing them causes needless conflicts on every upstream merge.
+   - In upstream v2.5.0, omit `PreferenceScreen.addAboutPreference(PreferenceScreen.MISCELLANEOUS)`
+     from `patches/src/main/kotlin/app/morphe/patches/youtube/misc/settings/SettingsPatch.kt`.
+     This replaces the old `preferences += NonInteractivePreference("morphe_settings_screen_00_about", ...)` block.
+   - Keep the `NonInteractivePreference` import: the settings new-indicator days and clear controls use it.
+   - Preserve upstream's About toolbar drawables (`morphe_settings_screen_about.xml` and
+     `morphe_settings_screen_about_bold.xml`) and `*PreferenceScreen.screenIconFiles` in `copyResources`.
 
 YouTube Music defaults to enforce
 1. YT Music package name
@@ -164,7 +183,8 @@ Expected files to modify
 - SharedYouTubeSettings.java
 - Settings.java
 - strings.xml
-  - Update UI display text from Morphe to Premium Youtube (settings button labels, import/export text, Android VR note, morphe_settings_title to Extra Settings, morphe_settings_submenu_title to Premium Settings)
+  - Update UI display text from Morphe to Premium Youtube (settings button labels, import/export text, Android VR note, morphe_settings_title to Extra Settings).
+  - `morphe_settings_submenu_title` was removed upstream; do not recreate it. Keep Premium Settings display text where the current resources still use it.
 - CustomBrandingPatch.java (extensions/shared-youtube/.../patches/CustomBrandingPatch.java -
   getDefaultAppNameIndex() = 2 and getDefaultIconStyle() = BrandingTheme.ORIGINAL)
 - BaseCustomBrandingPatch.kt (patches/src/main/kotlin/app/morphe/patches/shared/layout/branding/BaseCustomBrandingPatch.kt -
@@ -177,14 +197,21 @@ Expected files to modify
 Release process from fork
 1. Commit using semantic-release trigger format (example):
    build(Needs bump): set preferred defaults
-2. Push to main on fork.
+2. Push missing upstream stable tags first, then push main on the fork as described above.
 3. GitHub Actions release workflow should:
    - Build patches.
    - Publish release assets using GITHUB_TOKEN.
    - Fetch tags before semantic-release so the release notes and version detection see the full tag history.
+   - Preserve the existing fork signing setup and `morphe-signing.pub`. The release can use the fork's
+     configured signing material without any MorpheApp private secrets. Keep the manifest's `public_key`
+     matched to the key that signs the bundle.
    - Skip website deploy and FCM steps when related secrets/vars are missing.
    - Skip the `@cleyrop-org/semantic-release-backmerge` plugin (configured dynamically in `.releaserc.js`) to avoid git merge conflicts with the outdated local `dev` branch.
-4. Wait and fix until a successful release workflow run completes.
+4. Wait and fix until a successful release workflow run completes and a new stable release has assets.
+5. Fetch origin and fast-forward local main to the CI-generated `chore: Release` commit.
+   Verify that patches-bundle.json has the new version and points to that fork release's downloadable bundle.
+   If fork notes remain under `# Unreleased`, fold them into the new release section in a
+   `chore: Fold fork notes ... [skip ci]` commit and push it, then fetch/fast-forward again if needed.
 
 Manager usage notes
 1. Use this source URL in Morphe Manager:
@@ -195,13 +222,14 @@ Manager usage notes
    - signature_download_url (or empty if not used by your flow)
    - created_at
    - description
+   - public_key (generated from morphe-signing.pub for the fork's signed bundle)
 3. Keep that JSON updated for each release.
 
 Important
 - Do not run destructive git commands.
 - Keep changes scoped to defaults only.
 - Update CHANGELOG.md whenever behavior changes.
-- Document and update this workflow.md file when necessary to keep the fork maintenance procedures up to date. 
+- Document and update this workflow.md file when necessary to keep the fork maintenance procedures up to date.
 
 **NOW COMPLETE THE RELEASE PROCESS AND DONT STOP UNTIL A SUCCESSFUL RELEASE IS COMPLETED ,WAIT FOR NEW STABLE RELEASE IF GOT ANY PROBLEM FIX IT AND WAIT FOR FINAL RELASE AND PATCHES-BUNDLE.JSON IS UPDATED WITH THE NEW RELEASE**
 

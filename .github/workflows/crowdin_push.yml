@@ -8,6 +8,8 @@ jobs:
   push:
     if: false # Disabled in this fork.
     name: Push strings
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout dev
@@ -16,6 +18,7 @@ jobs:
           ref: dev
           fetch-depth: 0
           clean: true
+          persist-credentials: false
 
       - name: Push strings
         uses: crowdin/github-action@v3
