@@ -22,11 +22,12 @@ import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.newInstance
 import app.morphe.patcher.opcode
-import app.morphe.patcher.parametersMatch
 import app.morphe.patcher.resource.ResourceType
 import app.morphe.patcher.resourceLiteral
 import app.morphe.patcher.string
+import app.morphe.patches.shared.layout.comments.InformationButtonFingerprint
 import app.morphe.patches.youtube.layout.player.overlay.CreatePlayerOverviewFingerprint
+import app.morphe.patches.youtube.misc.playservice.is_21_31_or_greater
 import app.morphe.patches.youtube.video.speed.custom.TapAndHoldSpeedFingerprint
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -163,6 +164,9 @@ internal object AlbumCardsFingerprint : Fingerprint(
     )
 )
 
+/**
+ * 21.48 and older.
+ */
 internal object CrowdfundingBoxFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.CONSTRUCTOR),
     filters = listOf(
@@ -220,6 +224,9 @@ internal object EngagementPanelEdgeToEdgeFeatureFlagFingerprint : Fingerprint(
     )
 )
 
+/**
+ * 20.31 - 21.48.
+ */
 internal object FilterBarHeightFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.CONSTRUCTOR),
     filters = listOf(
@@ -235,6 +242,9 @@ internal object FilterBarHeightFingerprint : Fingerprint(
     )
 )
 
+/**
+ * 20.30 and older, and 21.49+.
+ */
 internal object FilterBarHeightLegacyFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.CONSTRUCTOR),
     filters = listOf(
@@ -315,6 +325,42 @@ internal object SearchResultsChipBarFingerprint : Fingerprint(
 )
 
 /**
+ * Binds a chip cloud renderer shown as an item of a list, such as the filter bar
+ * at the top of the search results (server A/B test).
+ * The last two matches add the chip cloud to the container of the item.
+ */
+internal object ChipCloudPresenterBindFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("L", "Ljava/lang/Object;"),
+    filters = listOf(
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            definingClass = "Landroid/widget/FrameLayout;",
+            name = "removeAllViews"
+        ),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            definingClass = "Landroid/widget/HorizontalScrollView;",
+            name = "removeAllViews",
+            location = MatchAfterWithin(3)
+        ),
+        string("chipCloudController"),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            definingClass = "Landroid/widget/FrameLayout;",
+            name = "addView",
+            parameters = listOf("Landroid/view/View;")
+        ),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            definingClass = "Landroid/widget/FrameLayout;",
+            name = "addView",
+            parameters = listOf("Landroid/view/View;")
+        )
+    )
+)
+
+/**
  * 21.11+
  *
  * Resolves against each class found by [ShowFloatingMicrophoneButtonParentFingerprint].
@@ -384,6 +430,83 @@ internal object HideViewCountFingerprint : Fingerprint(
             parameters = listOf("Landroid/text/SpannableString;", "Ljava/lang/Object;", "I", "Z", "I"),
             returnType = "V",
             location = MatchAfterWithin(10)
+        )
+    )
+)
+
+/**
+ * Binds a video of a list of native views. Its text is the upload time and the view count
+ * of the video, such as "2 years ago - 1M" with a dot, and either can be missing.
+ */
+internal object CompactVideoViewCountFingerprint : Fingerprint(
+    returnType = "V",
+    filters = listOf(
+        string("fixed_width"),
+        methodCall(smali = "Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z"),
+        string(" \u00b7 ", location = MatchAfterWithin(5)),
+        // Checks if the video has a view count.
+        methodCall(smali = "Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z")
+    )
+)
+
+/**
+ * Binds a video of the watch history. It is the same row of [CompactVideoViewCountFingerprint] with another
+ * renderer, and the text is only created if the video has a view count.
+ */
+internal object HistoryVideoViewCountFingerprint : Fingerprint(
+    returnType = "V",
+    filters = listOf(
+        // Checks if the video has an upload time.
+        methodCall(smali = "Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z"),
+        string(" \u00b7 ", location = MatchAfterWithin(6)),
+        opcode(Opcode.APUT_OBJECT, MatchAfterImmediately()),
+        // Adds the view count to the texts.
+        opcode(Opcode.APUT_OBJECT, MatchAfterImmediately()),
+        methodCall(
+            smali = "Landroid/text/TextUtils;->concat([Ljava/lang/CharSequence;)Ljava/lang/CharSequence;",
+            location = MatchAfterImmediately()
+        )
+    )
+)
+
+/**
+ * Constructor of a row of the playlist panel of the player, also used by the mixes, which shows
+ * the view count and the upload time of its video in a text view of its own, such as "1M - 2y ago" with a dot.
+ */
+internal object PlaylistPanelVideoInfoConstructorFingerprint : Fingerprint(
+    name = "<init>",
+    filters = listOf(
+        resourceLiteral(ResourceType.ID, "video_info"),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            name = "findViewById",
+            location = MatchAfterWithin(3)
+        ),
+        checkCast("Landroid/widget/TextView;", location = MatchAfterWithin(2)),
+        fieldAccess(
+            opcode = Opcode.IPUT_OBJECT,
+            definingClass = "this",
+            type = "Landroid/widget/TextView;",
+            location = MatchAfterImmediately()
+        )
+    )
+)
+
+/**
+ * Sets the text of the view count and upload time of a row of the playlist panel.
+ *
+ * @param videoInfoField The text view of [PlaylistPanelVideoInfoConstructorFingerprint].
+ */
+internal fun getPlaylistPanelVideoInfoSetTextFingerprint(videoInfoField: FieldReference) = Fingerprint(
+    definingClass = videoInfoField.definingClass,
+    filters = listOf(
+        fieldAccess(
+            opcode = Opcode.IGET_OBJECT,
+            reference = { videoInfoField }
+        ),
+        methodCall(
+            smali = "Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V",
+            location = MatchAfterWithin(6)
         )
     )
 )
@@ -607,7 +730,11 @@ internal object ActionBarMenuBuilderFingerprint : Fingerprint(
     )
 )
 
-// 21.25+
+/**
+ * 21.25+
+ *
+ * Tab builder of a tabs bar, which builds the tab with the tab position of the bar.
+ */
 internal object ChannelTabBuilderFingerprint : Fingerprint(
     isStatic = false,
     returnType = "Landroid/view/View;",
@@ -619,10 +746,17 @@ internal object ChannelTabBuilderFingerprint : Fingerprint(
         "Z"
     ),
     filters = listOf(
-        fieldAccess(
-            opcode = Opcode.IGET_OBJECT,
+        methodCall(
             definingClass = "this",
-            type = "Lcom/google/android/libraries/youtube/rendering/ui/tabs/DefaultTabsBar;",
+            returnType = "Landroid/view/View;",
+            parameters = listOf(
+                "Ljava/lang/CharSequence;",
+                "Ljava/lang/CharSequence;",
+                "Z",
+                "L",
+                "I",
+                "Z"
+            )
         )
     )
 )
@@ -688,32 +822,14 @@ internal object ChannelTabAddFingerprint : Fingerprint(
     classFingerprint = ChannelTabRendererFingerprint,
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
     returnType = "V",
+    parameters = {
+        if (is_21_31_or_greater)
+            listOf("L", "I", "L")
+        else
+            listOf("L", "I")
+    },
     filters = listOf(
         methodCall("Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z")
-    ),
-    custom = { method, _ ->
-        parametersMatch(
-            method.parameters,
-            listOf(
-                "L",
-                "I"
-            )
-        ) || parametersMatch( // 21.31+
-            method.parameters,
-            listOf(
-                "L",
-                "I",
-                "L"
-            )
-        )
-    }
-)
-
-internal object InformationButtonFingerprint : Fingerprint(
-    parameters = listOf("Landroid/content/Context;"),
-    filters = listOf(
-        resourceLiteral(ResourceType.ID, "information_button"),
-        opcode(Opcode.CHECK_CAST)
     )
 )
 
@@ -819,6 +935,19 @@ internal object InlineExtraButtonsContainerFingerprint : Fingerprint(
     parameters = listOf(),
     filters = listOf(
         resourceLiteral(ResourceType.ID, "inline_extra_buttons_container"),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            name = "findViewById"
+        ),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately())
+    )
+)
+
+internal object LiveChatHeartButtonContainerFingerprint : Fingerprint(
+    returnType = "Landroid/view/ViewGroup;",
+    parameters = listOf(),
+    filters = listOf(
+        resourceLiteral(ResourceType.ID, "lwe_heart_button_container"),
         methodCall(
             opcode = Opcode.INVOKE_VIRTUAL,
             name = "findViewById"
@@ -941,6 +1070,28 @@ internal object JewelsButtonContainerFingerprint : Fingerprint(
             name = "findViewById"
         ),
         opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately())
+    )
+)
+
+/**
+ * Starts the live chat of a live chat renderer with the reload continuation data
+ * of its first continuation. The match at index 2 is the read of the reload continuation data.
+ */
+internal object LiveChatControllerStartFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL, AccessFlags.DECLARED_SYNCHRONIZED),
+    returnType = "V",
+    parameters = listOf("L"),
+    filters = listOf(
+        methodCall(name = "get", parameters = listOf("I"), returnType = "Ljava/lang/Object;"),
+        opcode(Opcode.CHECK_CAST, MatchAfterWithin(4)),
+        fieldAccess(opcode = Opcode.IGET_OBJECT, location = MatchAfterWithin(5)),
+        // Creates the continuation from the continuation data.
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC,
+            parameters = listOf("Ljava/lang/Object;"),
+            location = MatchAfterWithin(6)
+        ),
+        methodCall(definingClass = "Ljava/lang/String;", name = "equals", location = MatchAfterWithin(10))
     )
 )
 

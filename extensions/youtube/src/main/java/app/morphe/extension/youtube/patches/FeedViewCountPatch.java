@@ -1,13 +1,13 @@
 /*
  * Copyright 2026 Morphe.
  * https://github.com/MorpheApp/morphe-patches/pull/3862
+ * https://github.com/MorpheApp/morphe-patches/pull/6375
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
  */
 
 package app.morphe.extension.youtube.patches;
 
-import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -17,7 +17,6 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -29,9 +28,6 @@ import android.widget.TextView;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-
-import com.facebook.litho.ComponentHost;
-import com.facebook.litho.TextContent;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -49,7 +45,10 @@ import java.util.regex.Pattern;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.patches.ElementHostsPatch;
+import app.morphe.extension.shared.patches.RenderNextElementsPatch;
 import app.morphe.extension.shared.patches.components.ContextInterface;
+import app.morphe.extension.shared.ui.ViewDirection;
 import app.morphe.extension.youtube.patches.components.LayoutComponentsFilter;
 import app.morphe.extension.youtube.patches.utils.CompactNumbers;
 import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
@@ -118,6 +117,11 @@ public final class FeedViewCountPatch {
     private static final float ESTIMATED_DURATION_TEXT_SP = 12f;
     private static final int ESTIMATED_DURATION_PADDING_DP = 5;
     private static final String ESTIMATED_DURATION_TEXT = "00:00";
+    /**
+     * Largest space between an estimated duration badge and an icon before its text in the same badge,
+     * such as the music note of a music video.
+     */
+    private static final int ESTIMATED_DURATION_ICON_GAP_DP = 8;
     /** Thumbnails of the rows of a list, which have the duration badge closer to their edges. */
     private static final int SMALL_THUMBNAIL_WIDTH_DP = 240;
     private static final int SMALL_THUMBNAIL_MARGIN_DP = 6;
@@ -126,8 +130,6 @@ public final class FeedViewCountPatch {
     /** Space between the edges of the badge and its content. */
     public static final int PADDING_DP = 5;
     private static final int GAP_DP = 3;
-    /** Same as the like count badge, close to the corners of the duration badge. */
-    private static final int RADIUS_DP = 8;
     /** As large as the text of the duration badge. */
     private static final float TEXT_SP = 12.5f;
     private static final float ICON_STROKE_DP = 1.4f;
@@ -154,7 +156,7 @@ public final class FeedViewCountPatch {
      * such as while the card enters from the bottom of the list behind the glass navigation bar.
      * The like count badge shown next to the view count waits for it. Used only on the main thread.
      */
-    private static final Map<ComponentHost, Boolean> pendingViewCounts = new WeakHashMap<>();
+    private static final Map<ViewGroup, Boolean> pendingViewCounts = new WeakHashMap<>();
 
     /** Spaces, which texts of the same view count can show differently, such as "4.7 M" and "4.7M". */
     private static final Pattern SPACES_PATTERN = Pattern.compile("[\\s  ]+");
@@ -481,6 +483,31 @@ public final class FeedViewCountPatch {
     }
 
     /**
+     * Used by the Hide layout components patch for the RenderNext texts below the title, such as
+     * "Channel   1.2M   3d ago", which are not created by the hook of the feed subtitle and have no icon.
+     *
+     * @return The start and end index of the view count, and the start index of the upload time,
+     *         or null if the text has no view count. The view count section includes the delimiter
+     *         before it, or after it if the text starts with it, so no delimiter is left alone.
+     */
+    @Nullable
+    public static int[] findSubtitleSections(CharSequence text) {
+        ViewCountMatch match = findViewCount(text.toString(), Locale.getDefault());
+        if (match == null) {
+            return null;
+        }
+        List<Segment> segments = match.segments;
+        final int index = match.index;
+        final boolean isLast = index == segments.size() - 1;
+        Segment segment = segments.get(index);
+        final int uploadTimeStart = isLast ? text.length() : segment.end;
+        if (index > 0) {
+            return new int[]{segments.get(index - 1).end, segment.end, uploadTimeStart};
+        }
+        return new int[]{0, isLast ? segment.end : segments.get(1).start, uploadTimeStart};
+    }
+
+    /**
      * @return The view count of the texts below the title, or null if not found.
      */
     @Nullable
@@ -793,35 +820,6 @@ public final class FeedViewCountPatch {
                 if (viewCount == null || !NUMBER_PATTERN.matcher(viewCount).find()) {
                     return;
                 }
-                // Some cards show it below the title, such as the Shorts of the search results.
-                // They have no badge, decided now, as the texts of a card that enters the list
-                // are drawn after its thumbnail, so the badge would be shown and then removed.
-                Pattern countPattern = getViewCountTextPattern(viewCount);
-                ProtoNode shortItem = null;
-                for (ProtoNode node : textNodes) {
-                    if (node.getText().startsWith(FeedVideoCardsPatch.SHORTS_ITEM_PREFIX)) {
-                        shortItem = node.getParent();
-                        break;
-                    }
-                }
-                nodes:
-                for (ProtoNode node : textNodes) {
-                    String text = node.getText();
-                    // The texts of the Short itself are not drawn, such as its accessibility label,
-                    // which has the view count in some languages.
-                    if (text.length() > MAX_SUBTITLE_LENGTH || node.getParent() == shortItem) {
-                        continue;
-                    }
-                    for (ProtoNode parent = node.getParent(); parent != null; parent = parent.getParent()) {
-                        final int field = parent.getFieldNumber();
-                        if (field == METADATA_FIELD || field == COMMAND_FIELD) {
-                            continue nodes;
-                        }
-                    }
-                    if (countPattern.matcher(text).find()) {
-                        return;
-                    }
-                }
                 synchronized (shortsViewCounts) {
                     shortsViewCounts.put(videoId, viewCount);
                 }
@@ -994,7 +992,7 @@ public final class FeedViewCountPatch {
     /**
      * Injection point.
      * <p>
-     * Called when a Litho text is created or reused. Usually called off the main thread.
+     * Called when a Litho or RenderNext text is created or reused. Usually called off the main thread.
      * The view count is removed from the texts of the paths of the cards that show the badge.
      */
     public static CharSequence onLithoTextLoaded(ContextInterface contextInterface, CharSequence text) {
@@ -1002,6 +1000,15 @@ public final class FeedViewCountPatch {
             return text;
         }
         try {
+            if (RenderNextElementsPatch.isRenderNextContext(contextInterface) && getViewCountSpan(text) == null) {
+                // RenderNext does not create the text below the title with the hook of the feed subtitle,
+                // so the span is added here. The path is the identifier of the element.
+                ViewCountMatch match = findViewCount(text.toString(), Locale.getDefault());
+                if (match == null) {
+                    return text;
+                }
+                text = withSpan(text, new ViewCountSpan(match.parsed.count, null, false));
+            }
             ViewCountSpan span = getViewCountSpan(text);
             if (span == null || span.removed) {
                 return text;
@@ -1099,15 +1106,22 @@ public final class FeedViewCountPatch {
     private record PlacedText(String text, int top, int left) {
     }
 
-    private static void findCardInfo(ComponentHost root, View view, CardInfo info, Rect rect) {
+    private static void findCardInfo(ViewGroup root, View view, CardInfo info, Rect rect) {
         if (!info.thumbnailShowsDuration && view instanceof ImageView) {
             rect.set(0, 0, view.getWidth(), view.getHeight());
             root.offsetDescendantRectToMyCoords(view, rect);
-            // The smallest, as a background can be as large as the card.
-            if (isThumbnailShaped(root, rect)
-                    && (info.thumbnail == null || rect.height() < info.thumbnail.height())) {
-                info.thumbnail = new Rect(rect);
+            addThumbnailImage(root, info, rect);
+        }
+        // RenderNext draws the images on the views of the element.
+        for (RenderNextElementsPatch.DrawnImage image : RenderNextElementsPatch.getDrawnImages(view)) {
+            if (info.thumbnailShowsDuration) {
+                break;
             }
+            rect.set(image.bounds());
+            if (view != root) {
+                root.offsetDescendantRectToMyCoords(view, rect);
+            }
+            addThumbnailImage(root, info, rect);
         }
         if (view instanceof TextView textView) {
             CharSequence text = textView.getText();
@@ -1117,43 +1131,41 @@ public final class FeedViewCountPatch {
                 info.addText(text, rect);
             }
         }
-        if (view instanceof ComponentHost host) {
-            TextContent textContent = host.getTextContent();
-            if (textContent != null) {
-                for (CharSequence text : textContent.getTextItems()) {
-                    if (text == null) {
-                        continue;
-                    }
-                    rect.set(0, 0, host.getWidth(), host.getHeight());
-                    if (host != root) {
-                        root.offsetDescendantRectToMyCoords(host, rect);
-                    }
-                    info.addText(text, rect);
-                    String badgeText = text.toString().trim();
-                    if (!FeedVideoCardsPatch.isVideoBadgeText(badgeText)) {
-                        continue;
-                    }
-                    if (!FeedVideoCardsPatch.isThumbnailBadge(root, rect)) {
-                        // Such as the duration of a row of a playlist, whose thumbnail is at the left of the card.
-                        if (info.rowBadge == null) {
-                            info.rowBadge = new Rect(rect);
-                            info.rowBadgeText = badgeText;
-                        }
-                        continue;
-                    }
-                    info.hasDuration = true;
-                    if (info.badgeText == null) {
-                        info.badgeText = badgeText;
-                    }
-                    if (info.duration == null) {
-                        if (isDurationBadgeShaped(root, rect)) {
-                            info.duration = new Rect(rect);
-                        } else if (!info.thumbnailShowsDuration && isThumbnailShaped(root, rect)) {
-                            // The duration is drawn by the host of the whole thumbnail.
-                            info.thumbnail = new Rect(rect);
-                            info.thumbnailShowsDuration = true;
-                        }
-                    }
+        for (ElementHostsPatch.DrawnText drawnText : ElementHostsPatch.getDrawnTexts(view)) {
+            CharSequence text = drawnText.text();
+            rect.set(drawnText.bounds());
+            if (view != root) {
+                root.offsetDescendantRectToMyCoords(view, rect);
+            }
+            info.addText(text, rect);
+            String badgeText = text.toString().trim();
+            if (!FeedVideoCardsPatch.isVideoBadgeText(badgeText)) {
+                continue;
+            }
+            // The badge is the text with its background.
+            rect.set(ElementHostsPatch.getTextBackgroundBounds(view, drawnText));
+            if (view != root) {
+                root.offsetDescendantRectToMyCoords(view, rect);
+            }
+            if (!FeedVideoCardsPatch.isThumbnailBadge(root, rect)) {
+                // Such as the duration of a row of a playlist, whose thumbnail is at the left of the card.
+                if (info.rowBadge == null) {
+                    info.rowBadge = new Rect(rect);
+                    info.rowBadgeText = badgeText;
+                }
+                continue;
+            }
+            info.hasDuration = true;
+            if (info.badgeText == null) {
+                info.badgeText = badgeText;
+            }
+            if (info.duration == null) {
+                if (isDurationBadgeShaped(root, rect)) {
+                    info.duration = new Rect(rect);
+                } else if (!info.thumbnailShowsDuration && isThumbnailShaped(root, rect)) {
+                    // The duration is drawn by the view of the whole thumbnail.
+                    info.thumbnail = new Rect(rect);
+                    info.thumbnailShowsDuration = true;
                 }
             }
         }
@@ -1167,7 +1179,15 @@ public final class FeedViewCountPatch {
         }
     }
 
-    private static int getTextsTop(ComponentHost root) {
+    private static void addThumbnailImage(ViewGroup root, CardInfo info, Rect rect) {
+        // The smallest, as a background can be as large as the card.
+        if (isThumbnailShaped(root, rect)
+                && (info.thumbnail == null || rect.height() < info.thumbnail.height())) {
+            info.thumbnail = new Rect(rect);
+        }
+    }
+
+    private static int getTextsTop(ViewGroup root) {
         final float density = root.getResources().getDisplayMetrics().density;
         return Math.round(root.getWidth() * FeedVideoCardsPatch.THUMBNAIL_RATIO - TOLERANCE_DP * density);
     }
@@ -1217,7 +1237,7 @@ public final class FeedViewCountPatch {
      * @return The bottom of a square thumbnail, found from the texts below it, or -1.
      *         A square thumbnail is taller than 16:9, so the first text is lower.
      */
-    private static int findSquareThumbnailBottom(ComponentHost root, List<PlacedText> texts) {
+    private static int findSquareThumbnailBottom(ViewGroup root, List<PlacedText> texts) {
         final float density = root.getResources().getDisplayMetrics().density;
         int firstTextTop = Integer.MAX_VALUE;
         for (PlacedText placed : texts) {
@@ -1237,7 +1257,7 @@ public final class FeedViewCountPatch {
      * Cards of some layouts show the thumbnail inset from their edges, so its shape is
      * checked with its own width.
      */
-    private static boolean isThumbnailShaped(ComponentHost root, Rect rect) {
+    private static boolean isThumbnailShaped(ViewGroup root, Rect rect) {
         final float density = root.getResources().getDisplayMetrics().density;
         final int maxInset = Math.round(FeedVideoCardsPatch.MAX_THUMBNAIL_INSET_DP * density);
         final int width = rect.width();
@@ -1255,14 +1275,14 @@ public final class FeedViewCountPatch {
      * A host only as large as the badge, at the bottom right of the thumbnail,
      * or at the bottom left in right to left languages.
      */
-    private static boolean isDurationBadgeShaped(ComponentHost root, Rect rect) {
+    private static boolean isDurationBadgeShaped(ViewGroup root, Rect rect) {
         return isDurationBadgeShaped(root, rect, true);
     }
 
     /**
      * @param atThumbnailEnd If the badge must be at the end of its image, on the side of the duration.
      */
-    private static boolean isDurationBadgeShaped(ComponentHost root, Rect rect, boolean atThumbnailEnd) {
+    private static boolean isDurationBadgeShaped(ViewGroup root, Rect rect, boolean atThumbnailEnd) {
         // The badge is drawn on an image much larger than it, such as the thumbnail.
         Rect image = rect.width() > 0 ? FeedVideoCardsPatch.findBadgeImage(root, rect) : null;
         return image != null && (!atThumbnailEnd || (isRtl(root)
@@ -1275,7 +1295,7 @@ public final class FeedViewCountPatch {
      *         of the thumbnail, so the badges are placed on the other side.
      */
     public static boolean isRtl(View view) {
-        return view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        return ViewDirection.isRightToLeft(view);
     }
 
     /**
@@ -1297,7 +1317,7 @@ public final class FeedViewCountPatch {
      * or is below other content, such as the video of a channel post.
      * Must be called on the main thread.
      */
-    public static ThumbnailFrame findThumbnailFrame(ComponentHost host) {
+    public static ThumbnailFrame findThumbnailFrame(ViewGroup host) {
         CardInfo info = new CardInfo(getTextsTop(host));
         findCardInfo(host, host, info, new Rect());
         Rect thumbnail = info.thumbnail;
@@ -1339,6 +1359,10 @@ public final class FeedViewCountPatch {
                 duration = estimateDurationBadge(host, thumbnail, info.rowBadgeText);
             }
         }
+        if (duration == null && info.hasDuration && thumbnail == null && isThumbnailHost(host)) {
+            // The host is the thumbnail and draws the duration, such as of a row of a playlist.
+            thumbnail = new Rect(0, 0, host.getWidth(), host.getHeight());
+        }
         if (duration == null && info.hasDuration && thumbnail != null) {
             // The host of the whole thumbnail draws the duration, such as on the small thumbnails of the
             // rows of a playlist, so where it is estimated, and the badges do not overlap it.
@@ -1349,7 +1373,8 @@ public final class FeedViewCountPatch {
 
     /**
      * Estimates where the duration badge of a thumbnail is, if it can not be found.
-     * Its size is estimated from its text, with the font size of the app, a little larger than it is.
+     * Its size is estimated from its text, with the font size of the app, a little larger than it is,
+     * and from the icons before its text.
      *
      * @param text The text of the duration badge, or null if not known.
      */
@@ -1369,7 +1394,58 @@ public final class FeedViewCountPatch {
                 ? SMALL_THUMBNAIL_MARGIN_DP : FALLBACK_MARGIN_DP) * density);
         final int bottom = thumbnail.bottom - margin;
         final int left = isRtl(view) ? thumbnail.left + margin : thumbnail.right - margin - width;
-        return new Rect(left, bottom - height, left + width, bottom);
+        Rect badge = new Rect(left, bottom - height, left + width, bottom);
+        if (view instanceof ViewGroup group) {
+            addBadgeIcons(group, badge);
+        }
+        return badge;
+    }
+
+    /**
+     * @return If the host is only a 16:9 thumbnail, such as of a row of a playlist.
+     */
+    private static boolean isThumbnailHost(ViewGroup host) {
+        final float density = host.getResources().getDisplayMetrics().density;
+        return host.getWidth() > 0 && Math.abs(host.getHeight()
+                - host.getWidth() * FeedVideoCardsPatch.THUMBNAIL_RATIO) <= TOLERANCE_DP * density;
+    }
+
+    /**
+     * Extends an estimated duration badge over the icons before its text, such as the music note
+     * of a music video, which are images of the thumbnail in the row of the badge.
+     */
+    private static void addBadgeIcons(ViewGroup thumbnail, Rect badge) {
+        final float density = thumbnail.getResources().getDisplayMetrics().density;
+        final int maxGap = Math.round(ESTIMATED_DURATION_ICON_GAP_DP * density);
+        final int padding = Math.round(ESTIMATED_DURATION_PADDING_DP * density);
+        final boolean rtl = isRtl(thumbnail);
+        List<Rect> icons = new ArrayList<>();
+        for (int i = 0, count = thumbnail.getChildCount(); i < count; i++) {
+            View child = thumbnail.getChildAt(i);
+            if (!(child instanceof ImageView) || child.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            Rect icon = new Rect(0, 0, child.getWidth(), child.getHeight());
+            thumbnail.offsetDescendantRectToMyCoords(child, icon);
+            icons.add(icon);
+        }
+        // RenderNext draws the icons on the view of the thumbnail.
+        for (RenderNextElementsPatch.DrawnImage image : RenderNextElementsPatch.getDrawnImages(thumbnail)) {
+            icons.add(image.bounds());
+        }
+        for (Rect icon : icons) {
+            if (icon.isEmpty() || icon.height() > badge.height()
+                    || icon.centerY() < badge.top || icon.centerY() > badge.bottom) {
+                continue;
+            }
+            if (rtl) {
+                if (icon.right > badge.right && icon.left <= badge.right + maxGap) {
+                    badge.right = icon.right + padding;
+                }
+            } else if (icon.left < badge.left && icon.right >= badge.left - maxGap) {
+                badge.left = icon.left - padding;
+            }
+        }
     }
 
     /**
@@ -1380,7 +1456,7 @@ public final class FeedViewCountPatch {
      * @param shortsFrame If the host is the card of a Short, its thumbnail and the row above its title,
      *                    as the duration badge at the end of the row. Null for any other card.
      */
-    public static void onCardLaidOut(ComponentHost host, @Nullable String videoId,
+    public static void onCardLaidOut(ViewGroup host, @Nullable String videoId,
                                      @Nullable ThumbnailFrame shortsFrame) {
         if (!ENABLED) {
             return;
@@ -1401,18 +1477,6 @@ public final class FeedViewCountPatch {
             FeedVideoCardsPatch.awaitElementAnalyses();
             synchronized (shortsViewCounts) {
                 viewCount = shortsViewCounts.get(videoId);
-            }
-            if (viewCount != null) {
-                // The view count is shown only once, and some layouts can show it below the title.
-                CardInfo info = new CardInfo(0);
-                findCardInfo(host, host, info, new Rect());
-                String count = SPACES_PATTERN.matcher(viewCount).replaceAll("");
-                for (PlacedText placed : info.texts) {
-                    if (SPACES_PATTERN.matcher(placed.text).replaceAll("").contains(count)) {
-                        viewCount = null;
-                        break;
-                    }
-                }
             }
             duration = shortsFrame.duration;
             thumbnail = shortsFrame.thumbnail;
@@ -1555,13 +1619,17 @@ public final class FeedViewCountPatch {
      * Called on the main thread after the thumbnail of a row of a list is laid out, whose thumbnail is beside
      * the title, such as a video of a playlist. The view count is the view count of the element of the video.
      *
-     * @param thumbnail The host of the thumbnail.
+     * @param thumbnail The host of the thumbnail, or the row if RenderNext draws the thumbnail on it.
      * @param videoId   The video of the row, or null if the row is not a video or its video is not known.
+     * @param frame     Where the thumbnail and its duration are, or null to find them on the host.
      */
-    public static void onRowThumbnailLaidOut(ComponentHost thumbnail, @Nullable String videoId) {
+    public static void onRowThumbnailLaidOut(ViewGroup thumbnail, @Nullable String videoId,
+                                             @Nullable ThumbnailFrame frame) {
         if (!ENABLED) {
             return;
         }
+        // The host showed a full width card before.
+        pendingViewCounts.remove(thumbnail);
         String viewCount = null;
         if (videoId != null && !FeedVideoCardsPatch.isLiveVideo(videoId)) {
             FeedVideoCardsPatch.awaitElementAnalyses();
@@ -1570,7 +1638,8 @@ public final class FeedViewCountPatch {
                 viewCount = element == null ? null : element.viewCount;
             }
         }
-        bindRowBadge(thumbnail, videoId, viewCount, viewCount == null ? null : findThumbnailFrame(thumbnail));
+        bindRowBadge(thumbnail, videoId, viewCount,
+                frame != null || viewCount == null ? frame : findThumbnailFrame(thumbnail));
     }
 
     /**
@@ -1664,7 +1733,8 @@ public final class FeedViewCountPatch {
      *         so the like count badge waits for it. Must be called on the main thread.
      */
     public static boolean isViewCountPending(View host) {
-        return host instanceof ComponentHost componentHost && pendingViewCounts.containsKey(componentHost);
+        return host instanceof ViewGroup componentHost && ElementHostsPatch.isElementHost(componentHost)
+                && pendingViewCounts.containsKey(componentHost);
     }
 
     /**
@@ -1683,9 +1753,18 @@ public final class FeedViewCountPatch {
     // endregion
 
     /**
+     * What a view count badge draws.
+     *
+     * @param rtl If the badge is joined at its left, in right to left languages.
+     */
+    private record Drawn(String viewCount, float textSize, int left, int top, int right, int bottom,
+                         boolean joined, boolean rtl) {
+    }
+
+    /**
      * Dark rounded badge with a play icon and the view count, drawn on the overlay of the card.
      */
-    private static final class ViewCountBadge extends Drawable implements View.OnAttachStateChangeListener {
+    private static final class ViewCountBadge extends FeedVideoCardsPatch.FadeInBadge implements View.OnAttachStateChangeListener {
         private final Paint backgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1693,6 +1772,8 @@ public final class FeedViewCountPatch {
         private final Path backgroundPath = new Path();
         private final float[] radii = new float[8];
         private final RectF rect = new RectF();
+        private final Rect visibleRect = new Rect();
+        private final GlassThumbnailBadgesPatch.Glass glass = new GlassThumbnailBadgesPatch.Glass();
         private final float density;
         private final float maxTextSize;
         private final WeakReference<View> hostRef;
@@ -1714,8 +1795,12 @@ public final class FeedViewCountPatch {
         private String videoId;
         private boolean added;
         private int alpha = 255;
+        /**
+         * What the badge drew the last time the card was drawn, or null if it drew nothing.
+         * The card is drawn again only if the badge would draw something else.
+         */
         @Nullable
-        private ValueAnimator fadeIn;
+        private Drawn drawn;
 
         ViewCountBadge(View host) {
             hostRef = new WeakReference<>(host);
@@ -1779,6 +1864,17 @@ public final class FeedViewCountPatch {
             final int height = bottom - top;
 
             textPaint.setTextSize(Math.min(maxTextSize, height * TEXT_SIZE_OF_HEIGHT));
+            if (duration != null) {
+                // The badge can reach below the duration badge with its padding, but its content ends before it,
+                // so neither badge covers the other's text, as on the small thumbnails of the rows of a playlist.
+                final int start = rtl ? frame.right - margin : frame.left + margin;
+                final int room = (rtl ? start - duration.right : duration.left - start) - px(PADDING_DP) - px(GAP_DP);
+                // The icon and the text scale with the text size.
+                final float content = textPaint.getTextSize() * ICON_SIZE_OF_TEXT + textPaint.measureText(viewCount);
+                if (room > 0 && content > room) {
+                    textPaint.setTextSize(textPaint.getTextSize() * room / content);
+                }
+            }
             final float iconSize = textPaint.getTextSize() * ICON_SIZE_OF_TEXT;
             final int width = Math.round(px(PADDING_DP) * 2 + iconSize + px(GAP_DP)
                     + textPaint.measureText(viewCount));
@@ -1789,32 +1885,26 @@ public final class FeedViewCountPatch {
                 host.getOverlay().add(this);
                 added = true;
             }
-            if (changed) {
+            // A card that enters the list is checked as soon as it's drawn, so the view count is shown with it.
+            // It fades in only on a card that is fully shown, such as when the view count is found later.
+            if (changed && host.getLocalVisibleRect(visibleRect)
+                    && visibleRect.width() == host.getWidth() && visibleRect.height() == host.getHeight()) {
                 startFadeIn();
             } else {
-                invalidateSelf();
+                endFadeIn();
+                if (!getDrawn(host).equals(drawn)) {
+                    invalidateSelf();
+                }
             }
-        }
-
-        private void startFadeIn() {
-            endFadeIn();
-            ValueAnimator animator = ValueAnimator.ofInt(0, 255);
-            animator.setDuration(FeedVideoCardsPatch.BADGE_FADE_IN_MS);
-            animator.addUpdateListener(animation -> setAlpha((int) animation.getAnimatedValue()));
-            fadeIn = animator;
-            setAlpha(0);
-            animator.start();
         }
 
         /**
-         * Ends the fade in, so the badge is fully shown.
+         * @return What the badge draws now, except its alpha, which draws it again when it changes.
          */
-        private void endFadeIn() {
-            if (fadeIn != null) {
-                ValueAnimator animator = fadeIn;
-                fadeIn = null;
-                animator.end();
-            }
+        private Drawn getDrawn(@Nullable View host) {
+            Rect bounds = getBounds();
+            return new Drawn(viewCount, textPaint.getTextSize(), bounds.left, bounds.top, bounds.right, bounds.bottom,
+                    joined, joined && host != null && isRtl(host));
         }
 
         void detach(View host) {
@@ -1831,7 +1921,7 @@ public final class FeedViewCountPatch {
             try {
                 // A card that shows the same video may not be laid out again.
                 // The thumbnails of the compact videos are checked again when they are bound.
-                if (view instanceof ComponentHost host) {
+                if (view instanceof ViewGroup host && ElementHostsPatch.isElementHost(host)) {
                     FeedVideoCardsPatch.requestUpdate(host);
                 }
             } catch (Exception ex) {
@@ -1847,32 +1937,36 @@ public final class FeedViewCountPatch {
 
         @Override
         public void draw(@NonNull Canvas canvas) {
+            if (GlassThumbnailBadgesPatch.isDrawingCopy()) {
+                return;
+            }
             if (!confirmed) {
+                drawn = null;
                 return;
             }
             View host = hostRef.get();
+            drawn = getDrawn(host);
             backgroundPaint.setAlpha(Color.alpha(BACKGROUND_COLOR) * alpha / 255);
             textPaint.setAlpha(alpha);
             iconPaint.setAlpha(alpha);
 
             Rect bounds = getBounds();
-            final float radius = px(RADIUS_DP);
+            // A pill as the duration badge, or less round with the glass.
+            final float radius = GlassThumbnailBadgesPatch.getCornerRadius(bounds.height());
+            // The like count badge continues the badge on the joined side.
+            final boolean rtl = joined && host != null && isRtl(host);
+            final float left = joined && rtl ? 0 : radius;
+            final float right = joined && !rtl ? 0 : radius;
+            // Top left, top right, bottom right and bottom left corners.
+            radii[0] = radii[1] = left;
+            radii[2] = radii[3] = right;
+            radii[4] = radii[5] = right;
+            radii[6] = radii[7] = left;
             rect.set(bounds);
-            if (joined) {
-                // The like count badge continues the badge on the joined side.
-                final boolean joinedAtLeft = host != null && isRtl(host);
-                final float left = joinedAtLeft ? 0 : radius;
-                final float right = joinedAtLeft ? radius : 0;
-                // Top left, top right, bottom right and bottom left corners.
-                radii[0] = radii[1] = left;
-                radii[2] = radii[3] = right;
-                radii[4] = radii[5] = right;
-                radii[6] = radii[7] = left;
+            if (host == null || !glass.draw(canvas, host, rect, radii, 0, 0, alpha)) {
                 backgroundPath.reset();
                 backgroundPath.addRoundRect(rect, radii, Path.Direction.CW);
                 canvas.drawPath(backgroundPath, backgroundPaint);
-            } else {
-                canvas.drawRoundRect(rect, radius, radius, backgroundPaint);
             }
 
             final float centerY = bounds.exactCenterY();

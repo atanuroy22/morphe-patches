@@ -19,10 +19,10 @@ import app.morphe.patches.youtube.video.information.videoInformationPatch
 import app.morphe.util.setExtensionIsPatchIncluded
 
 private const val EXTENSION_CLASS =
-    "Lapp/morphe/extension/youtube/patches/CopyTranscriptPatch;"
+    "Lapp/morphe/extension/youtube/patches/captions/CopyTranscriptPatch;"
 
 internal val copyTranscriptPatch = patch(
-    description = "Adds a button to the transcript panel that copies the transcript.",
+    description = "Adds transcript copying and file export to the transcript panel and Shorts menus.",
 ) {
     dependsOn(
         sharedExtensionPatch,
@@ -47,7 +47,7 @@ internal val copyTranscriptPatch = patch(
 
         EngagementPanelHeaderFingerprint.method.addInstruction(
             0,
-            "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->onPanelHeaderSetUp(Landroid/view/View;)V"
+            "invoke-static { p0 }, $EXTENSION_CLASS->onPanelHeaderSetUp(Landroid/view/View;)V"
         )
     }
 }

@@ -18,6 +18,8 @@ import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addMethod
+import app.morphe.patcher.util.returnEarly
+import app.morphe.patcher.xml.XmlElement
 import app.morphe.patches.all.misc.clone.setOrGetFallbackPackageName
 import app.morphe.patches.all.misc.crashlog.crashLogPatch
 import app.morphe.patches.all.misc.fix.openurllinks.removeLinkVerification
@@ -33,27 +35,25 @@ import app.morphe.patches.shared.misc.checks.experimentalAppNoticePatch
 import app.morphe.patches.shared.misc.initialization.initializationPatch
 import app.morphe.patches.shared.misc.settings.MORPHE_SETTINGS_INTENT
 import app.morphe.patches.shared.misc.settings.SETTINGS_NAME_PREFERENCE_KEY
+import app.morphe.patches.shared.misc.settings.autoExportPatch
 import app.morphe.patches.shared.misc.settings.customSettingsNameInstructions
-import app.morphe.patches.shared.misc.settings.customSettingsNamePreference
+import app.morphe.patches.shared.misc.settings.morpheSettingsPreferences
 import app.morphe.patches.shared.misc.settings.overrideThemeColors
 import app.morphe.patches.shared.misc.settings.preference.BasePreference
 import app.morphe.patches.shared.misc.settings.preference.BasePreferenceScreen
-import app.morphe.patches.shared.misc.settings.preference.InputType
 import app.morphe.patches.shared.misc.settings.preference.IntentPreference
-import app.morphe.patches.shared.misc.settings.preference.ListPreference
-import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
 import app.morphe.patches.shared.misc.settings.preference.PreferenceCategory
 import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference.Sorting
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
-import app.morphe.patches.shared.misc.settings.preference.TextPreference
-import app.morphe.patches.shared.misc.settings.preference.noTitleUnsortedPreferenceCategory
 import app.morphe.patches.shared.misc.settings.settingsPatch
+import app.morphe.patches.util.resource.BaseResource
 import app.morphe.patches.youtube.misc.commandrouter.commandRouterHookPatch
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
 import app.morphe.patches.youtube.misc.fix.accessibility.fixCaptionsAccessibilityPatch
 import app.morphe.patches.youtube.misc.fix.accessibility.fixShortsAccessibilityPatch
 import app.morphe.patches.youtube.misc.fix.accessibility.fixTouchExplorationPatch
 import app.morphe.patches.youtube.misc.fix.contentprovider.fixContentProviderPatch
+import app.morphe.patches.youtube.misc.fix.darktheme.fixDarkThemeSwitchPatch
 import app.morphe.patches.youtube.misc.fix.delayedping.fixDelayedPingCrashPatch
 import app.morphe.patches.youtube.misc.fix.guidecache.fixGuideCachePatch
 import app.morphe.patches.youtube.misc.fix.likebutton.fixLikeButtonPatch
@@ -65,8 +65,10 @@ import app.morphe.patches.youtube.misc.fix.playbackspeed.fixPlaybackSpeedWhilePl
 import app.morphe.patches.youtube.misc.fix.preference.addPreferenceScreenHook
 import app.morphe.patches.youtube.misc.fix.preference.fixPreferenceIconPatch
 import app.morphe.patches.youtube.misc.fix.preference.preferenceScreenHookPatch
+import app.morphe.patches.youtube.misc.fix.searchfocus.fixSearchFocusPatch
 import app.morphe.patches.youtube.misc.playservice.is_20_31_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_30_or_greater
+import app.morphe.patches.youtube.misc.playservice.is_21_45_or_greater
 import app.morphe.patches.youtube.misc.playservice.versionCheckPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
 import app.morphe.patches.youtube.shared.YouTubeActivityOnCreateFingerprint
@@ -82,11 +84,14 @@ import com.android.tools.smali.dexlib2.util.MethodUtil
 private const val BASE_ACTIVITY_HOOK_CLASS = "Lapp/morphe/extension/shared/settings/BaseActivityHook;"
 private const val YOUTUBE_ACTIVITY_HOOK_CLASS = "Lapp/morphe/extension/youtube/settings/YouTubeActivityHook;"
 private const val NATIVE_SNACKBAR_CLASS = "Lapp/morphe/extension/youtube/patches/NativeSnackbarPatch;"
+private const val TITLED_PREFERENCE_CATEGORY_CLASS =
+    "Lapp/morphe/extension/shared/settings/preference/TitledPreferenceCategory;"
 
 private val preferences = mutableSetOf<BasePreference>()
 
 private val settingsResourcePatch = patch {
     dependsOn(
+        versionCheckPatch,
         settingsPatch(
             rootPreferences = listOf(
                 // The Cairo layout shows the Morphe name as the category of the entry,
@@ -98,7 +103,7 @@ private val settingsResourcePatch = patch {
                     intent = newIntent(MORPHE_SETTINGS_INTENT)
                 ) to "settings_fragment",
 
-                PreferenceCategory(
+                object : PreferenceCategory(
                     titleKey = "morphe_settings_title",
                     layout = "@layout/preference_group_title",
                     // A screen of the app, which cannot use the classes of the Morphe screens.
@@ -114,7 +119,17 @@ private val settingsResourcePatch = patch {
                             intent = newIntent(MORPHE_SETTINGS_INTENT)
                         )
                     )
-                ) to "settings_fragment_cairo"
+                ) {
+                    // 21.45+ shows the titles of its sections in its own font with its own section class.
+                    // The app version is only known once the patches execute, before this is serialized.
+                    override fun serialize(
+                        parent: XmlElement,
+                        index: Int,
+                        resourceCallback: (BaseResource) -> Unit
+                    ) = super.serialize(parent, index, resourceCallback).apply {
+                        if (is_21_45_or_greater) tag = SETTINGS_SECTION_HEADER_CATEGORY_CLASS
+                    }
+                } to "settings_fragment_cairo"
             ),
             preferences = preferences,
             legacyScreenKeys = PreferenceScreen.legacyScreenKeys
@@ -133,9 +148,9 @@ private val settingsResourcePatch = patch {
                 "morphe_settings_icon_bold_light.xml",
                 "morphe_settings_icon_dark.xml",
                 "morphe_settings_icon_bold_dark.xml",
-                // Icon of the About and screen info buttons of the toolbar, not of a screen.
-                "morphe_settings_screen_about.xml",
-                "morphe_settings_screen_about_bold.xml",
+                // Icon of the playback speed channel whitelist button, not of a screen.
+                "morphe_settings_screen_video.xml",
+                "morphe_settings_screen_video_bold.xml",
                 *PreferenceScreen.screenIconFiles
             )
         )
@@ -202,10 +217,12 @@ val settingsPatch = patch(
         fixContentProviderPatch,
         fixDelayedPingCrashPatch,
         fixLocationSettingPatch,
+        fixSearchFocusPatch,
         fixGuideCachePatch,
         fixPipChatBarPatch,
         fixPagePaddingPatch,
         fixMediaSessionStopPatch,
+        fixDarkThemeSwitchPatch,
         addLicensePatch,
         removeLinkVerification,
         crashLogPatch(
@@ -219,6 +236,7 @@ val settingsPatch = patch(
             mainActivityFingerprint = YouTubeActivityOnCreateFingerprint,
             changelogScope = "YouTube"
         ),
+        autoExportPatch(YouTubeActivityOnCreateFingerprint),
         initializationPatch(
             extensionPatch = sharedExtensionPatch
         )
@@ -240,31 +258,7 @@ val settingsPatch = patch(
             SwitchPreference("morphe_settings_search_history"),
             SwitchPreference("morphe_show_menu_icons"),
             SwitchPreference("morphe_native_snackbar", summary = true),
-            customSettingsNamePreference(),
-            noTitleUnsortedPreferenceCategory(
-                NonInteractivePreference(
-                    key = "morphe_settings_new_indicator_days",
-                    tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference",
-                    selectable = true
-                ),
-                NonInteractivePreference(
-                    key = "morphe_settings_new_indicator_clear",
-                    tag = "app.morphe.extension.shared.settings.preference.ClearNewSettingsIndicatorPreference",
-                    selectable = true
-                )
-            ),
-            TextPreference(
-                key = null,
-                titleKey = "morphe_pref_import_export_title",
-                summaryKey = "morphe_pref_import_export_summary",
-                inputType = InputType.TEXT_MULTI_LINE,
-                tag = "app.morphe.extension.shared.settings.preference.ImportExportPreference"
-            ),
-            ListPreference(
-                key = "morphe_language",
-                tag = "app.morphe.extension.shared.settings.preference.SortedListPreference"
-            ),
-            ListPreference("morphe_patches_update_notice")
+            *morpheSettingsPreferences()
         )
 
         // Fork: the About preference is intentionally omitted.
@@ -298,6 +292,56 @@ val settingsPatch = patch(
                 it.method.insertLiteralOverride(
                     it.instructionMatches.first().index,
                     "$YOUTUBE_ACTIVITY_HOOK_CLASS->useBoldIcons(Z)Z"
+                )
+            }
+        }
+
+        // Show a line above the titled categories of the Morphe settings, like the YouTube settings.
+        Fingerprint(
+            definingClass = TITLED_PREFERENCE_CATEGORY_CLASS,
+            name = "showDividers"
+        ).method.returnEarly(true)
+
+        // Show the section and toolbar titles of the Morphe settings in the style of the app section titles.
+        if (is_21_45_or_greater) {
+            SettingsSectionHeaderCategoryBindFingerprint.let {
+                val headerClass = it.classDef.type
+                val fontField = it.instructionMatches[1].fieldReference
+                val styleField = it.instructionMatches[2].fieldReference
+                val setFontMethod = it.instructionMatches[3].methodReference
+
+                // A new section of the app chooses the style as for the sections of the app settings.
+                it.classDef.addMethod(
+                    name = "patch_getTitleStyle",
+                    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC),
+                    returnType = "Landroid/widget/TextView;",
+                    parameters = listOf("Landroid/content/Context;"),
+                    smali = """
+                        new-instance v0, $headerClass
+                        invoke-direct { v0, p0 }, $headerClass-><init>(Landroid/content/Context;)V
+                        iget-object v0, v0, $fontField
+                        if-eqz v0, :no_font
+                        new-instance v1, $YOUTUBE_TEXT_VIEW_CLASS
+                        invoke-direct { v1, p0 }, $YOUTUBE_TEXT_VIEW_CLASS-><init>(Landroid/content/Context;)V
+                        sget-object v2, $styleField
+                        invoke-virtual { v0, v2, p0, v1 }, $setFontMethod
+                        return-object v1
+                        :no_font
+                        const/4 v0, 0x0
+                        return-object v0
+                    """
+                )
+
+                Fingerprint(
+                    definingClass = TITLED_PREFERENCE_CATEGORY_CLASS,
+                    name = "getAppTitleStyle"
+                ).method.addInstructions(
+                    0,
+                    """
+                        invoke-static { p0 }, $headerClass->patch_getTitleStyle(Landroid/content/Context;)Landroid/widget/TextView;
+                        move-result-object p0
+                        return-object p0
+                    """
                 )
             }
         }
@@ -410,8 +454,9 @@ fun newIntent(settingsName: String) = IntentPreference.Intent(
 
 object PreferenceScreen : BasePreferenceScreen(
     rootScreenLayout = "@layout/preference_with_icon",
-    // Sections with a line above them, like the YouTube settings.
-    groupTag = "app.morphe.extension.youtube.settings.preference.YouTubeSettingsGroupCategory"
+    groupLayout = "@layout/preference_group_title",
+    // The bold app icons are found starting in 20.31, the first version that shows bold icons.
+    hasAppBoldIcons = { is_20_31_or_greater }
 ) {
     // Groups and the screens of a group are shown in the order they are declared.
     // If no preferences are added to a screen, the screen will not be added to the settings.
@@ -430,30 +475,42 @@ object PreferenceScreen : BasePreferenceScreen(
     val FEED = rootScreen(
         key = "morphe_feed_screen",
         icon = "feed",
+        appIconBold = "@drawable/yt_outline_experimental_play_square_stack_vd_theme_24",
         group = CONTENT,
         legacyKey = "morphe_settings_screen_03_feed"
     )
     val SHORTS = rootScreen(
         key = "morphe_shorts_screen",
         icon = "shorts",
+        appIconBold = "@drawable/yt_outline_experimental_shorts_vd_theme_24",
         titleKey = "morphe_shorts_title",
         group = CONTENT,
         legacyKey = "morphe_settings_screen_09_shorts"
     )
     val COMMENTS = rootScreen(
         key = "morphe_comments_screen",
-        icon = "comments",
+        appIcon = "@drawable/yt_outline_message_bubble_left_vd_theme_24",
+        appIconBold = "@drawable/yt_outline_experimental_text_bubble_vd_theme_24",
+        group = CONTENT
+    )
+    val DOWNLOADS = rootScreen(
+        key = "morphe_external_downloader_screen",
+        appIcon = "@drawable/yt_outline_download_vd_theme_24",
+        appIconBold = "@drawable/yt_outline_experimental_download_vd_theme_24",
+        sorting = Sorting.UNSORTED,
         group = CONTENT
     )
     val PLAYER = rootScreen(
         key = "morphe_player_screen",
-        icon = "player",
+        appIcon = "@drawable/yt_outline_play_arrow_vd_theme_24",
+        appIconBold = "@drawable/yt_outline_experimental_play_vd_theme_24",
         group = PLAYBACK,
         legacyKey = "morphe_settings_screen_06_player"
     )
     val VIDEO = rootScreen(
         key = "morphe_video_screen",
-        icon = "video",
+        appIcon = "@drawable/yt_outline_hd_vd_theme_24",
+        appIconBold = "@drawable/yt_outline_experimental_hd_vd_theme_24",
         sorting = Sorting.UNSORTED,
         group = PLAYBACK,
         legacyKey = "morphe_settings_screen_12_video"
@@ -465,7 +522,8 @@ object PreferenceScreen : BasePreferenceScreen(
     )
     val CAPTIONS = rootScreen(
         key = "morphe_captions_screen",
-        icon = "captions",
+        appIcon = "@drawable/yt_outline_closed_caption_vd_theme_24",
+        appIconBold = "@drawable/yt_outline_experimental_closed_captions_vd_theme_24",
         sorting = Sorting.UNSORTED,
         group = PLAYBACK
     )
@@ -487,14 +545,22 @@ object PreferenceScreen : BasePreferenceScreen(
     val RETURN_YOUTUBE_DISLIKE = rootScreen(
         key = "morphe_return_youtube_dislike_screen",
         icon = "return_youtube_dislike",
+        appIconBold = "@drawable/yt_outline_experimental_thumb_down_vd_theme_24",
         titleKey = "morphe_ryd_screen_title",
         sorting = Sorting.UNSORTED,
         group = INTEGRATIONS,
         legacyKey = "morphe_settings_screen_07_return_youtube_dislike"
     )
+    val DISCORD_RPC = rootScreen(
+        key = "morphe_discord_rpc_screen",
+        icon = "discord_rpc",
+        sorting = Sorting.UNSORTED,
+        group = INTEGRATIONS
+    )
     val GENERAL = rootScreen(
         key = "morphe_general_screen",
-        icon = "general",
+        appIcon = "@drawable/yt_outline_gear_vd_theme_24",
+        appIconBold = "@drawable/yt_outline_experimental_gear_vd_theme_24",
         titleKey = "morphe_general_title",
         group = APP,
         legacyKey = "morphe_settings_screen_04_general"
@@ -546,6 +612,12 @@ object PreferenceScreen : BasePreferenceScreen(
         parent = GESTURES,
         legacyKey = "morphe_settings_screen_11_swipe_controls"
     )
+    val TRANSLATION = Screen(
+        key = "morphe_translation_screen",
+        titleKey = "morphe_niconico_comments_translation_title",
+        sorting = Sorting.UNSORTED,
+        parent = GENERAL
+    )
 
     val VIDEO_QUALITY = VIDEO.Category(
         key = "morphe_video_quality_category",
@@ -574,7 +646,37 @@ object PreferenceScreen : BasePreferenceScreen(
     val PLAYER_BACKGROUND = PLAYER.Category(key = "morphe_player_background_category")
     val PLAYER_END_SCREEN = PLAYER.Category(key = "morphe_player_end_screen_category")
     val PLAYER_COMPONENTS = PLAYER.Category(key = "morphe_player_components_category")
+    val PLAYER_PANELS = PLAYER.Category(key = "morphe_player_panels_category")
 
+    val GENERAL_PLAYLISTS = GENERAL.Category(
+        key = "morphe_general_playlists_category",
+        titleKey = "morphe_feed_playlists_category_title"
+    )
+    val GENERAL_POPUPS = GENERAL.Category(key = "morphe_general_popups_category")
+
+    val COMMENTS_SECTION = COMMENTS.Category(key = "morphe_comments_section_category")
+    val COMMENTS_BUTTONS = COMMENTS.Category(
+        key = "morphe_comments_buttons_category",
+        titleKey = "morphe_buttons_category_title"
+    )
+
+    val SHORTS_AUTOPLAY = SHORTS.Category(key = "morphe_shorts_autoplay_category")
+    val SHORTS_MENU = SHORTS.Category(key = "morphe_shorts_menu_category")
+
+    val SHORTS_PLAYER_BUTTONS = SHORTS_PLAYER.Category(
+        key = "morphe_shorts_player_buttons_category",
+        titleKey = "morphe_buttons_category_title"
+    )
+    val SHORTS_PLAYER_SUGGESTED_ACTIONS = SHORTS_PLAYER.Category(key = "morphe_shorts_player_suggested_actions_category")
+    val SHORTS_PLAYER_VIDEO_DETAILS = SHORTS_PLAYER.Category(key = "morphe_shorts_player_video_details_category")
+    val SHORTS_PLAYER_OVERLAY = SHORTS_PLAYER.Category(
+        key = "morphe_shorts_player_overlay_category",
+        titleKey = "morphe_swipe_overlay_category_title"
+    )
+
+    val FEED_SHELVES = FEED.Category(key = "morphe_feed_shelves_category")
+    val FEED_CHANNELS = FEED.Category(key = "morphe_feed_channels_category")
+    val FEED_BANNERS = FEED.Category(key = "morphe_feed_banners_category")
     val FEED_THUMBNAILS = FEED.Category(key = "morphe_feed_thumbnails_category")
     val FEED_VIDEO_MENU = FEED.Category(key = "morphe_feed_video_menu_category")
     val FEED_POSTS = FEED.Category(key = "morphe_feed_posts_category")

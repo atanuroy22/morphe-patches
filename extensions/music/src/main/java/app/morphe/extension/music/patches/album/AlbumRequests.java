@@ -35,9 +35,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer;
 import app.morphe.extension.shared.requests.Requester;
 import app.morphe.extension.shared.requests.Route;
 
@@ -61,13 +63,22 @@ public final class AlbumRequests {
             "music/get_queue?alt=proto&fields=queueDatas"
     ).compile();
 
-    // Only what the queue changes read from the album queue.
+    private static final String ALBUM_QUEUE_FIELDS = "contents.singleColumnMusicWatchNextResultsRenderer"
+            + ".tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer.content.musicQueueRenderer"
+            + ".content.playlistPanelRenderer";
+
+    // Only what the queue changes read from the first page of the album queue.
     private static final Route.CompiledRoute ALBUM_QUEUE_ROUTE = new Route(
             Route.Method.POST,
-            "next?alt=proto&fields=contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer"
-                    + ".watchNextTabbedResultsRenderer.tabs.tabRenderer.content.musicQueueRenderer.content"
-                    + ".playlistPanelRenderer(playlistId,contents.playlistPanelVideoRenderer.navigationEndpoint"
-                    + ".watchEndpoint(videoId,index,params,watchEndpointMusicSupportedConfigs))"
+            "next?alt=proto&fields=" + ALBUM_QUEUE_FIELDS + "(playlistId,continuations"
+                    + ",contents.playlistPanelVideoRenderer(playlistSetVideoId,navigationEndpoint"
+                    + ".watchEndpoint(videoId,index,params,watchEndpointMusicSupportedConfigs)))"
+    ).compile();
+
+    // The whole entries of the later pages, which stand in for the first page.
+    private static final Route.CompiledRoute FULL_ALBUM_QUEUE_ROUTE = new Route(
+            Route.Method.POST,
+            "next?alt=proto&fields=" + ALBUM_QUEUE_FIELDS
     ).compile();
 
     // The web client is the one that names the playlist of an album page.
@@ -108,6 +119,18 @@ public final class AlbumRequests {
      */
     private static final long ALBUM_REFETCH_MILLISECONDS = 30 * 60 * 1000L;
     private static final int NUMBER_OF_ALBUMS_TO_TRACK = 50;
+
+    /**
+     * Each page of an album queue holds about 25 tracks on either side of the track it is
+     * requested at, so this is enough for albums of about 250 tracks.
+     */
+    private static final int MAX_ALBUM_QUEUE_PAGES = 10;
+    private static final int MAX_PLAYLIST_QUEUE_PAGES = 50;
+    /**
+     * Separator of the parts of the byline of a queue entry, such as the artist and the duration.
+     */
+    private static final String BYLINE_SEPARATOR = " • ";
+    private static final String PLAYLIST_PAGE_PREFIX = "VL";
 
     /**
      * Queue entry of each song, as the serialized PlaylistPanelVideoRenderer.
@@ -168,22 +191,77 @@ public final class AlbumRequests {
         // An album page and a tap of one of its tracks both ask for the same album.
         fetchedAlbums.put(playlistId, System.currentTimeMillis());
         try {
-            JSONObject body = createAppRequestBody();
-            body.put("playlistId", playlistId);
-            byte[] response = post(YT_API_URL, ALBUM_QUEUE_ROUTE, body, true);
-            if (response == null) {
+            // Not waited for, so the rest of the album queue is fetched meanwhile.
+            // The server answers a tapped song with the first page of the album queue, so the
+            // tracks past it play as their songs only with a saved page that holds them.
+            final int fetchedPages = fetchQueuePages(playlistId, MAX_ALBUM_QUEUE_PAGES,
+                    PlayAlbumSongsPatch::rememberAlbumQueue,
+                    page -> {
+                        getSongs(page.videoIds(), 0);
+                        return true;
+                    });
+            if (fetchedPages == 0) {
                 fetchedAlbums.remove(playlistId);
                 return;
             }
-
-            List<String> songVideoIds = PlayAlbumSongsPatch.rememberAlbumQueue(response);
-            Logger.printDebug(() -> "Album " + playlistId + " has " + songVideoIds.size()
-                    + " music videos, fetching their songs");
-            getSongs(songVideoIds, CONNECTION_TIMEOUT_MILLISECONDS);
+            Logger.printDebug(() -> "Album " + playlistId + " fetched pages: " + fetchedPages);
         } catch (Exception ex) {
             fetchedAlbums.remove(playlistId);
             Logger.printException(() -> "fetchAlbumQueue failure", ex);
         }
+    }
+
+    private interface QueuePageReader {
+        PlayAlbumSongsPatch.AlbumQueuePage read(byte[] response, boolean isFirstPage);
+    }
+
+    /**
+     * Fetches the pages of a queue, until the queue ends, goes past the end of the playlist,
+     * or the page consumer stops it.
+     *
+     * @param onPage Receives each page, and returns if the next page is wanted.
+     * @return The number of pages fetched.
+     */
+    private static int fetchQueuePages(String playlistId, int maxPages, QueuePageReader pageReader,
+                                       Predicate<PlayAlbumSongsPatch.AlbumQueuePage> onPage)
+            throws JSONException {
+        PlayAlbumSongsPatch.AlbumQueuePage page = requestQueue(playlistId, null, pageReader);
+        if (page == null) return 0;
+
+        int pages = 1;
+        boolean wantsMore = onPage.test(page);
+        while (wantsMore && pages < maxPages && page.next() != null) {
+            final long requestedIndex = page.next().index();
+            page = requestQueue(playlistId, page.next(), pageReader);
+            if (page == null) break;
+
+            pages++;
+            wantsMore = onPage.test(page);
+            // The queue goes on past the end of the playlist, with what plays after it.
+            if (page.next() != null && page.next().index() <= requestedIndex) break;
+        }
+        return pages;
+    }
+
+    /**
+     * @param track The track to request the queue at, or null for the first page.
+     *              Other pages are requested with the whole entries, so they can be saved.
+     * @return The page of the queue, or null if the request failed.
+     */
+    @Nullable
+    private static PlayAlbumSongsPatch.AlbumQueuePage requestQueue(
+            String playlistId, @Nullable PlayAlbumSongsPatch.QueueTrack track,
+            QueuePageReader pageReader) throws JSONException {
+        JSONObject body = createAppRequestBody();
+        body.put("playlistId", playlistId);
+        if (track != null) {
+            body.put("videoId", track.videoId());
+            body.put("index", track.index());
+            body.put("playlistSetVideoId", track.entryId());
+        }
+        final boolean isFirstPage = track == null;
+        byte[] response = post(YT_API_URL, isFirstPage ? ALBUM_QUEUE_ROUTE : FULL_ALBUM_QUEUE_ROUTE, body, true);
+        return response == null ? null : pageReader.read(response, isFirstPage);
     }
 
     @Nullable
@@ -234,6 +312,77 @@ public final class AlbumRequests {
      */
     static boolean isSongAvailable(String videoId) {
         return songs.containsKey(videoId);
+    }
+
+    /**
+     * Fetches the video IDs of a playlist or album: a playlist ID with or without the
+     * {@code VL} prefix, or an album page browse ID. Must not be called on the main thread.
+     *
+     * @return Unique video IDs in queue order, or an empty list if unavailable.
+     */
+    public static List<String> getPlaylistVideoIds(String playlistOrBrowseId) {
+        String id = playlistOrBrowseId.startsWith(PLAYLIST_PAGE_PREFIX)
+                ? playlistOrBrowseId.substring(PLAYLIST_PAGE_PREFIX.length())
+                : playlistOrBrowseId;
+        String playlistId = id.startsWith(PlayAlbumSongsPatch.ALBUM_BROWSE_ID_PREFIX)
+                ? fetchAlbumPagePlaylistId(id)
+                : id;
+        if (playlistId == null) {
+            return List.of();
+        }
+
+        Set<String> videoIds = new LinkedHashSet<>();
+        try {
+            fetchQueuePages(playlistId, MAX_PLAYLIST_QUEUE_PAGES,
+                    (response, isFirstPage) -> PlayAlbumSongsPatch.readPlaylistPage(response, playlistId),
+                    // A page with no new videos means the queue repeats.
+                    page -> videoIds.addAll(page.videoIds()));
+        } catch (Exception ex) {
+            Logger.printException(() -> "getPlaylistVideoIds failure: " + playlistId, ex);
+        }
+        return new ArrayList<>(videoIds);
+    }
+
+    /**
+     * @param song Queue entry of a song, from {@link #getSongs}.
+     */
+    public static String songTitle(PlaylistQueueRenderer.Video song) {
+        return textOf(song.getTitle(), null);
+    }
+
+    /**
+     * @param song Queue entry of a song, from {@link #getSongs}.
+     * @return The artists of the song, without the album and year that follow them.
+     */
+    public static String songArtist(PlaylistQueueRenderer.Video song) {
+        return textOf(song.getShortBylineText(), BYLINE_SEPARATOR);
+    }
+
+    /**
+     * @param song Queue entry of a song, from {@link #getSongs}.
+     * @return The length of the song, such as "3:45".
+     */
+    public static String songLength(PlaylistQueueRenderer.Video song) {
+        return textOf(song.getLengthText(), null);
+    }
+
+    /**
+     * @param stopAt Text of the run to stop at, or null for all runs.
+     * @return The text of the runs before the run with the stop text.
+     */
+    private static String textOf(PlaylistQueueRenderer.Text text, @Nullable String stopAt) {
+        if (text.getRunsCount() == 0) {
+            return text.getSimpleText();
+        }
+
+        StringBuilder builder = new StringBuilder();
+        for (PlaylistQueueRenderer.TextRun run : text.getRunsList()) {
+            if (run.getText().equals(stopAt)) {
+                break;
+            }
+            builder.append(run.getText());
+        }
+        return builder.toString();
     }
 
     /**
@@ -337,8 +486,7 @@ public final class AlbumRequests {
             connection.setReadTimeout(CONNECTION_TIMEOUT_MILLISECONDS);
 
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(bytes.length);
-            connection.getOutputStream().write(bytes);
+            Requester.writeBody(connection, bytes);
 
             final int responseCode = connection.getResponseCode();
             if (responseCode != Requester.HTTP_STATUS_CODE_SUCCESS) {

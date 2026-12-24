@@ -7,14 +7,17 @@
 
 package app.morphe.patches.music.misc.androidauto
 
+import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.patch.validate
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.cloneParameters
@@ -32,7 +35,7 @@ import app.morphe.patches.music.misc.playservice.is_9_41_or_greater
 import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.util.cloneMutable
-import app.morphe.util.findMutableMethodOf
+import app.morphe.util.indexOfFirstInstruction
 import app.morphe.util.toPublicAccessFlags
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -71,9 +74,8 @@ private const val MUSIC_BROWSER_SERVICE_CLASS =
 private const val MEDIA_DESCRIPTION_MEDIA_ID_REGISTER_OFFSET = 1
 private const val MEDIA_DESCRIPTION_TITLE_REGISTER_OFFSET = 2
 
-// YTM uses the same data type for playlists and songs.
-private const val TITLE_FIELD_NAME = "g"
-private const val SUBTITLE_FIELD_NAME = "h"
+// PlaybackStateCompat.ERROR_CODE_PREMIUM_ACCOUNT_REQUIRED
+private const val ERROR_CODE_PREMIUM_ACCOUNT_REQUIRED = 4
 
 /**
  * Reuses YTM's phone requests and playback commands for Home, Library, and search in Android Auto.
@@ -108,7 +110,7 @@ val androidAutoPatch = patch(
             it.method.addInstructions(
                 result.index + 1,
                 """
-                    invoke-static/range { v$register .. v$register }, $EXTENSION_CLASS->getAssistantBrowseUiMode(I)I
+                    invoke-static { v$register }, $EXTENSION_CLASS->getAssistantBrowseUiMode(I)I
                     move-result v$register
                 """
             )
@@ -129,6 +131,7 @@ val androidAutoPatch = patch(
             )
         }
 
+        ignorePremiumSessionError()
         hookPlaylistsTitleMediaIds()
         patchPhoneBrowseClient()
         patchPhoneBrowseResponses()
@@ -141,6 +144,28 @@ val androidAutoPatch = patch(
         patchSettingsTab()
     }
 }
+
+// region Premium account error
+
+/**
+ * The server can refuse a client's library request with "Premium account required", such as the
+ * request of Android's Bluetooth service in a car. YTM sets that error on the media session all
+ * clients share, so it replaces the player in Android Auto. Other errors are still set.
+ */
+private fun ignorePremiumSessionError() {
+    SetSessionErrorFingerprint.instructionMatches.last().getMethodCalled().addInstructions(
+        0,
+        """
+            const/4 t0, $ERROR_CODE_PREMIUM_ACCOUNT_REQUIRED
+            if-ne p1, t0, :set_error
+            return-void
+            :set_error
+            nop
+        """
+    )
+}
+
+// endregion
 
 // region Identify the Playlists folder in Android Auto's Library
 
@@ -301,33 +326,33 @@ internal fun hookMusicBrowserServiceDependency(
                 providerFieldMatch.fieldReference to providerGetMatch.methodReference
             }
             .distinctBy { (field, _) -> field }
-    // Select the provider on the component used when MusicBrowserService starts.
-    val (onCreateMatch, providerField, providerGetMethod) = providerCandidates
+
+    // Several providers can supply the same type. Use the one MusicBrowserService reads at startup.
+    val onCreateMethod = browserServiceOnCreateFingerprint(MUSIC_BROWSER_SERVICE_CLASS).method
+    val (componentReadIndex, providerField, providerGetMethod) = providerCandidates
         .mapNotNull { (providerField, providerGetMethod) ->
-            browserServiceOnCreateFingerprint(
-                MUSIC_BROWSER_SERVICE_CLASS,
-                providerField.definingClass,
-            ).matchOrNull()?.let { match ->
-                Triple(match, providerField, providerGetMethod)
+            val index = onCreateMethod.indexOfFirstInstruction {
+                opcode == Opcode.IGET_OBJECT &&
+                    getReference<FieldReference>()?.type == providerField.definingClass
             }
+            if (index < 0) null else Triple(index, providerField, providerGetMethod)
         }
         .singleOrNull()
         ?: throw PatchException(
             "Could not resolve MusicBrowserService's provider for $dependencyType",
         )
-    val mutableOnCreateMethod = onCreateMatch.method
-    val componentRead = onCreateMatch.instructionMatches[1]
-    val generatedComponentRegister = componentRead.getInstruction<TwoRegisterInstruction>().registerA
-    val insertionIndex = componentRead.index + 1
+    val generatedComponentRegister =
+        onCreateMethod.getInstruction<TwoRegisterInstruction>(componentReadIndex).registerA
+    val insertionIndex = componentReadIndex + 1
 
-    mutableOnCreateMethod.addInstructions(
+    onCreateMethod.addInstructions(
         insertionIndex,
         """
             iget-object t0, v$generatedComponentRegister, $providerField
-            invoke-interface/range { t0 .. t0 }, $providerGetMethod
+            invoke-interface { t0 }, $providerGetMethod
             move-result-object t0
             check-cast t0, $extensionInterface
-            invoke-static/range { t0 .. t0 }, $setter
+            invoke-static { t0 }, $setter
         """
     )
 }
@@ -337,8 +362,8 @@ internal fun hookMusicBrowserServiceDependency(
 // region Read Library responses
 
 /**
- * The first phone Library response wraps its grid in tabs and sections.
- * Later responses can contain the grid directly or inside their first section.
+ * The first Library page groups items under tabs. Later pages can return the grid of
+ * playlists directly, so the patch needs both ways to read the response.
  */
 private fun patchPhoneBrowseResponses() {
     addPhoneBrowseResponseInterface()
@@ -349,14 +374,12 @@ private fun patchPhoneBrowseResponses() {
 // Library pagination responses
 
 /**
- * Reuses YTM's Library pagination parser without creating the phone's Library screen.
- * It reads the grid directly or from the first section. An unrecognized result returns null.
+ * Lets Android Auto read later Library pages without opening the Library screen on the phone.
  */
 private fun addPaginatedLibraryGridDecoder(
     decodePaginatedLibraryGridMethod: Method,
 ): Method {
-    // YTM's pagination parser only needs response data, so copy it as a static method for Android Auto
-    // without creating the object that manages the phone's Library screen.
+    // The parser never reads the screen instance, so the copy can be static.
     val clonedDecoderMethod = decodePaginatedLibraryGridMethod.cloneMutable(
         name = "patch_decodePaginatedLibraryGrid",
         accessFlags = AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
@@ -407,7 +430,9 @@ private fun addPhoneBrowseResponseInterface() {
     )
 }
 
-/** Exposes a phone tab's decoded section contents so the Library grid can be read. */
+/**
+ * A Library tab can contain several groups of items. One of them holds the playlist grid.
+ */
 private fun addPhoneBrowseTabInterface() {
     val (getSectionListMethod, getSectionRenderersMethod) = PhoneBrowseTabContentsFingerprint
         .instructionMatches.filter { it.instruction.opcode == Opcode.INVOKE_VIRTUAL }
@@ -432,13 +457,11 @@ private fun addPhoneBrowseTabInterface() {
 
 /** Exposes Library item renderers and pagination commands from YTM's GridRenderer container. */
 private fun addGridRendererInterface() {
-    val getItemsMethod = GridRendererItemsFingerprint.originalMethod
-    val getPaginationCommandsMethod = GridPaginationCommandsFingerprint.originalMethod
+    val getItemsMethod = GridRendererItemsFingerprint.method
+    val getPaginationCommandsMethod = GridPaginationCommandsFingerprint.method
     // The getters below call these private methods from the GridRenderer class.
     listOf(getItemsMethod, getPaginationCommandsMethod).forEach { method ->
-        mutableClassDefBy(method.definingClass).findMutableMethodOf(method).apply {
-            accessFlags = accessFlags.toPublicAccessFlags()
-        }
+        method.accessFlags = method.accessFlags.toPublicAccessFlags()
     }
 
     val gridRendererType = getItemsMethod.parameterTypes.single().toString()
@@ -461,37 +484,40 @@ private fun addGridRendererInterface() {
 
 // region Library items
 
-/** Exposes Library playlist metadata and returns YTM's media ID encoder for playback. */
-private fun patchPhoneBrowseItem(): MethodReference {
-    val phoneBrowseItemFields = classDefBy(phoneBrowseItemType).instanceFields.toList()
+/**
+ * YouTube Music uses several layouts for Library items. A single pair of getters can
+ * serve all of them only if each layout reads the same fields in the same order.
+ */
+private fun Fingerprint.browseItemFields() = matchAll()
+    .map { match ->
+        match.instructionMatches.mapNotNull { it.instruction.getReference<FieldReference>() }
+    }
+    .distinct()
+    .single()
 
-    // Both phone thumbnail renderers must agree on the container and decoded thumbnail fields.
-    val (artworkContainerField, thumbnailDetailsField) = PhoneBrowseItemArtworkFingerprint
-        .matchAll()
-        .map { match ->
-            match.instructionMatches.mapNotNull { it.instruction.getReference<FieldReference>() }
+/**
+ * Exposes playlist details from the phone's Library and returns YTM's media ID encoder.
+ */
+private fun patchPhoneBrowseItem(): MethodReference {
+    val (artworkContainerField, thumbnailDetailsField) = PhoneBrowseItemArtworkFingerprint.browseItemFields()
+    val (titleField, subtitleField) = PhoneBrowseItemTextFingerprint.browseItemFields()
+    if (validate) {
+        check(titleField != subtitleField && titleField.type == subtitleField.type) {
+            "Expected separate Library title and subtitle fields of the same type"
         }
-        .distinct()
-        .single()
-    val titleField = phoneBrowseItemFields.single { it.name == TITLE_FIELD_NAME }
-    val subtitleField = phoneBrowseItemFields.single { it.name == SUBTITLE_FIELD_NAME }
-    if (artworkContainerField.type == titleField.type || titleField.type != subtitleField.type) {
-        throw PatchException("Unexpected phone Browse item metadata fields")
+        check(titleField.type != artworkContainerField.type) {
+            "Expected different types for Library text and artwork"
+        }
     }
 
-    val browseIdField = CreatePhoneBrowseRequestFingerprint.instructionMatches
-        .single { match -> match.instruction.opcode == Opcode.IGET_OBJECT }
-        .instruction
-        .getReference<FieldReference>()
-        ?: throw PatchException("Could not resolve the BrowseEndpoint browse ID field")
-    // The native item builder encodes its command before converting its artwork.
+    val browseIdField = CreatePhoneBrowseRequestFingerprint.instructionMatches.first().fieldReference
     val (encodeCommandMatch, _, artworkUriMatch) =
         mediaDescriptionFingerprint(thumbnailDetailsField.type).instructionMatches
     val encodeCommandMediaIdMethod = encodeCommandMatch.methodReference
     val createArtworkUriMethod = artworkUriMatch.methodReference
     val itemCommandType = encodeCommandMediaIdMethod.parameterTypes.single().toString()
-    // Both tap commands are read; resolvePlaylistBrowseId does not depend on their order.
-    val commandFields = phoneBrowseItemFields.filter { it.type == itemCommandType }
+
+    val commandFields = classDefBy(phoneBrowseItemType).instanceFields.filter { it.type == itemCommandType }
     if (commandFields.size != 2) throw PatchException("Expected two phone item commands")
 
     val commandToBrowseEndpointMethod = browseEndpointFromCommandFingerprint(
@@ -523,7 +549,9 @@ private fun patchPhoneBrowseItem(): MethodReference {
     return encodeCommandMediaIdMethod
 }
 
-/** Reads both tap actions so conflicting playlist browse IDs can be rejected. */
+/**
+ * A Library item can have two tap actions. Let the extension check that they open the same playlist.
+ */
 private fun MutableClass.addPlaylistBrowseIdGetter(
     interfaceMethodName: String,
     firstCommandField: FieldReference,
@@ -531,7 +559,7 @@ private fun MutableClass.addPlaylistBrowseIdGetter(
     commandToBrowseEndpointMethod: Method,
     browseIdField: FieldReference,
 ) {
-    // YTM throws if the command does not open a page. collectPlaylistsFromGrid catches this and skips the item.
+    // YouTube Music throws for actions that do not open a page. The extension skips those items.
     addPatchInterface(
         PHONE_BROWSE_ITEM,
         interfaceMethodName,
@@ -561,7 +589,9 @@ private fun MutableClass.addPlaylistBrowseIdGetter(
 
 // Read playlist titles and artwork
 
-/** Titles and subtitles are stored as YTM text objects; use its formatter to read them. */
+/**
+ * Uses the phone's text formatter so Android Auto displays the same playlist names as the Library.
+ */
 private fun MutableClass.addTextGetter(
     interfaceMethodName: String,
     textField: FieldReference,
@@ -581,7 +611,9 @@ private fun MutableClass.addTextGetter(
     )
 }
 
-/** Uses YTM's artwork URI converter so Android Auto can load the phone item's thumbnail. */
+/**
+ * Lets Android Auto load the same thumbnail as the phone app.
+ */
 private fun addArtworkUriGetter(
     itemClass: MutableClass,
     artworkContainerField: FieldReference,
@@ -625,7 +657,7 @@ private fun patchBrowseRequests() {
     handler.addInstructions(
         0,
         """
-            invoke-static/range { p1 .. p1 }, $EXTENSION_CLASS->handleBrowseRequest($BROWSE_REQUEST)Z
+            invoke-static { p1 }, $EXTENSION_CLASS->handleBrowseRequest($BROWSE_REQUEST)Z
             move-result v0
             if-eqz v0, :resume
             return-void
@@ -677,7 +709,7 @@ private fun patchPendingRootFetch(handler: MutableMethod) {
     // YTM overwrites p0 during delivery, so preserve the fetch object for finishRootFetch.
     val delivery = RootLoadedFingerprint.instructionMatches.last().getMethodCalled().cloneParameters()
     delivery.addInstructionsAtControlFlowLabel(delivery.instructions.lastIndex,
-        "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->finishRootFetch(Ljava/lang/Object;)V")
+        "invoke-static { p0 }, $EXTENSION_CLASS->finishRootFetch(Ljava/lang/Object;)V")
 }
 
 private fun addBrowseRequestInterface() {
@@ -742,10 +774,21 @@ private fun patchFolderRefresh() {
         ?: throw PatchException("Could not resolve MusicBrowserService's superclass")
     val baseServiceType = classDefBy(serviceSuperclass).superclass
         ?: throw PatchException("Could not resolve the browser service base class above $serviceSuperclass")
-    val reloadMethod = mediaBrowserReloadFingerprint(baseServiceType).originalMethod
+    val reloadFingerprint = mediaBrowserReloadFingerprint(baseServiceType)
 
-    addRequestConnectionGetter(reloadMethod)
-    addFolderReload(baseServiceType, reloadMethod)
+    addRequestConnectionGetter(reloadFingerprint.originalMethod)
+    addFolderReload(baseServiceType, reloadFingerprint.method)
+
+    // YTM reuses the connection register for its subscriptions map after the null check.
+    removeSubscriptionFingerprint(reloadFingerprint.originalMethod.parameterTypes[1].toString()).apply {
+        val (_, mediaId, connected) = instructionMatches
+        val connection = connected.getInstruction<OneRegisterInstruction>().registerA
+        val id = mediaId.getInstruction<TwoRegisterInstruction>().registerA
+        method.addInstruction(
+            connected.index,
+            "invoke-static { v$connection, v$id }, $EXTENSION_CLASS->onFolderClosed(Ljava/lang/Object;Ljava/lang/Object;)V"
+        )
+    }
     hookLibraryChangeCompletion()
 }
 
@@ -795,9 +838,8 @@ private fun addRequestConnectionGetter(reloadMethod: Method) {
 /** Retains folder subscriptions so Library changes can reload them on the current Auto connection. */
 private fun addFolderReload(
     baseServiceType: String,
-    reloadMethod: Method,
+    reloadMethod: MutableMethod,
 ) {
-    val connectionType = reloadMethod.parameterTypes[1].toString()
     val baseServiceClass = mutableClassDefBy(baseServiceType)
     baseServiceClass.addPatchInterface(
         FOLDER_RELOAD,
@@ -806,11 +848,16 @@ private fun addFolderReload(
     )
     val rememberSubscriptionMethod = "$EXTENSION_CLASS->rememberSubscription(" +
             FOLDER_RELOAD +
-            "Ljava/lang/String;Ljava/lang/Object;)V"
-    baseServiceClass.findMutableMethodOf(reloadMethod).addInstructions(
+            "Ljava/lang/String;Ljava/lang/Object;)Z"
+    reloadMethod.addInstructions(
         0,
         """
-            invoke-static/range { p0 .. p2 }, $rememberSubscriptionMethod
+            invoke-static { p0, p1, p2 }, $rememberSubscriptionMethod
+            move-result t0
+            if-eqz t0, :load
+            return-void
+            :load
+            nop
         """
     )
 }
@@ -852,7 +899,7 @@ private fun hookLibraryChangeCompletion() {
 private fun hookBrowseResults(deliverItemsMethod: MutableMethod) {
     // YTM 9.15 lacks the size guard used by later versions; oversized results otherwise leave Auto loading.
     val sizeLimitInstructions = if (is_9_20_or_greater) "" else """
-            invoke-static/range { p1 .. p1 }, $EXTENSION_CLASS->limitBrowseItems(Ljava/util/List;)Ljava/util/List;
+            invoke-static { p1 }, $EXTENSION_CLASS->limitBrowseItems(Ljava/util/List;)Ljava/util/List;
             move-result-object p1
         """
 
@@ -865,9 +912,9 @@ private fun hookBrowseResults(deliverItemsMethod: MutableMethod) {
     deliverItemsMethod.addInstructions(
         0,
         """
-            invoke-static/range { p0 .. p1 }, $handleBrowseResultMethod
+            invoke-static { p0, p1 }, $handleBrowseResultMethod
             move-result-object p1
-            invoke-static/range { p0 .. p1 }, $loadHomeMethod
+            invoke-static { p0, p1 }, $loadHomeMethod
             move-result t0
             if-eqz t0, :native_delivery
             return-void

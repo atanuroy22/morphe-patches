@@ -27,8 +27,50 @@ internal val ADD_METHOD_CALL = methodCall(
     smali = "Ljava/util/List;->add(Ljava/lang/Object;)Z"
 )
 
+private const val BOTTOM_NAV_SCREEN = "Lcom/reddit/launch/bottomnav/BottomNavScreen;"
+internal const val BOTTOM_NAV_TAB = "Lcom/reddit/launch/bottomnav/BottomNavTab;"
+
+internal object MainActivityOnNewIntentFingerprint : Fingerprint(
+    definingClass = "Lcom/reddit/launch/main/MainActivity;",
+    name = "onNewIntent",
+    parameters = listOf("Landroid/content/Intent;"),
+    returnType = "V"
+)
+
+internal object HandleNavigationDeepLinkFingerprint : Fingerprint(
+    definingClass = "Lcom/reddit/launch/main/MainActivity;",
+    parameters = listOf("Landroid/content/Intent;", "Z"),
+    filters = listOf(string("com.reddit.frontpage.defer_deeplink"))
+)
+
+internal object CreateBottomNavScreenFingerprint : Fingerprint(
+    definingClass = "Lcom/reddit/launch/main/MainActivity;",
+    parameters = listOf("Lcom/reddit/screen/BaseScreen;"),
+    returnType = BOTTOM_NAV_SCREEN,
+    filters = listOf(
+        string("com.reddit.arg.initial_tab"),
+        methodCall(smali = "$BOTTOM_NAV_SCREEN-><init>(Landroid/os/Bundle;)V")
+    )
+)
+
+internal object SelectBottomNavTabFingerprint : Fingerprint(
+    parameters = listOf(BOTTOM_NAV_TAB, "Z"),
+    returnType = "V",
+    filters = listOf(
+        fieldAccess(opcode = Opcode.SGET_OBJECT, smali = "$BOTTOM_NAV_TAB->Inbox:$BOTTOM_NAV_TAB"),
+        newInstance("Lcom/reddit/launch/bottomnav/BottomNavScreenPresenter\$selectAndHandleTabSelection\$1;")
+    )
+)
+
+internal object BottomNavPresenterFingerprint : Fingerprint(
+    definingClass = BOTTOM_NAV_SCREEN,
+    parameters = listOf(),
+    returnType = { SelectBottomNavTabFingerprint.originalClassDef.type },
+    filters = listOf(string("presenter"))
+)
+
 internal object BottomNavScreenListBuilderFingerprint : Fingerprint(
-    definingClass = "Lcom/reddit/launch/bottomnav/BottomNavScreen;",
+    definingClass = BOTTOM_NAV_SCREEN,
     returnType = "L",
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
     filters = listOf(
@@ -39,7 +81,7 @@ internal object BottomNavScreenListBuilderFingerprint : Fingerprint(
         ),
         fieldAccess(
             opcode = Opcode.IGET_OBJECT,
-            type = "Lcom/reddit/launch/bottomnav/BottomNavTab;"
+            type = BOTTOM_NAV_TAB
         )
     )
 )
@@ -103,6 +145,22 @@ internal object BottomNavTabFactoryListFingerprint : Fingerprint(
 )
 
 /**
+ * toString of the design system button style with the Brand style. The style classes extend the type
+ * of the style parameter of the button that [HomeTopBarAccountSlotFingerprint] matches.
+ * 2026.48.0 and lower have the Brand style in the class of the Plain style, 2026.49.0 in a class
+ * of its own.
+ */
+internal object BrandButtonStyleToStringFingerprint : Fingerprint(
+    superclass = { HomeTopBarAccountSlotFingerprint.instructionMatches.last().methodReference.parameterTypes[9] },
+    name = "toString",
+    returnType = "Ljava/lang/String;",
+    parameters = listOf(),
+    filters = listOf(
+        string("Brand")
+    )
+)
+
+/**
  * Constructor of the click handler a navigation bar tab runs when tapped.
  */
 internal object BottomNavTabClickFingerprint : Fingerprint(
@@ -160,7 +218,7 @@ internal object HomeTopBarAccountSlotFingerprint : Fingerprint(
 )
 
 /**
- * Icon of the You tab, which shows the user's avatar while signed in.
+ * Icon of the 'You' tab, which shows the user's avatar while signed in.
  */
 internal object ProfileTabAvatarIconFingerprint : Fingerprint(
     filters = listOf(
@@ -194,6 +252,85 @@ internal object ProfileTabAvatarIconFingerprint : Fingerprint(
     )
 )
 
+/**
+ * Navigation bar tab list builder, where the Profile tab gets the long click handler that opens the account switcher.
+ */
+internal object BottomNavProfileLongClickFingerprint : Fingerprint(
+    definingClass = "Lcom/reddit/launch/bottomnav/BottomNavScreen;",
+    returnType = "L",
+    filters = listOf(
+        fieldAccess(
+            opcode = Opcode.SGET_OBJECT,
+            smali = "Lcom/reddit/launch/bottomnav/BottomNavTab;->Profile:Lcom/reddit/launch/bottomnav/BottomNavTab;"
+        ),
+        // Lambda case number.
+        intConstant(MatchAfterWithin(3)),
+        // Lambda constructor: case number, screen, tab model.
+        methodCall(
+            opcode = Opcode.INVOKE_DIRECT,
+            name = "<init>",
+            parameters = listOf("I", "Ljava/lang/Object;", "Ljava/lang/Object;"),
+            location = MatchAfterImmediately()
+        ),
+        // Tab button: tab model, click, content, long click.
+        methodCall(
+            opcode = Opcode.INVOKE_INTERFACE,
+            parameters = listOf("L", "L", "L", "L"),
+            location = MatchAfterImmediately()
+        )
+    )
+)
+
+/**
+ * Content of the design system button, which makes the button clickable.
+ */
+internal object ButtonClickableFingerprint : Fingerprint(
+    name = "invoke",
+    filters = listOf(
+        // Clickable modifier: modifier, interaction source, indication, enabled, click label, role, click.
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC_RANGE,
+            returnType = "L",
+            parameters = listOf(
+                "L",
+                "L",
+                "L",
+                "Z",
+                "Ljava/lang/String;",
+                "L",
+                "Lkotlin/jvm/functions/Function0;"
+            )
+        ),
+        fieldAccess(
+            opcode = Opcode.IGET_OBJECT,
+            type = "Lcom/reddit/ui/compose/ds/ButtonSize;"
+        )
+    )
+)
+
+/**
+ * Combined clickable modifier, in the class of the clickable modifier that [ButtonClickableFingerprint] matches.
+ * Parameters: modifier, interaction source, indication, enabled, click label, role, long click label, long click,
+ * click and the default flags.
+ */
+internal object CombinedClickableFingerprint : Fingerprint(
+    definingClass = { ButtonClickableFingerprint.instructionMatches.first().methodReference.definingClass },
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC),
+    returnType = "L",
+    parameters = listOf(
+        "L",
+        "L",
+        "L",
+        "Z",
+        "Ljava/lang/String;",
+        "L",
+        "Ljava/lang/String;",
+        "Lkotlin/jvm/functions/Function0;",
+        "Lkotlin/jvm/functions/Function0;",
+        "I"
+    )
+)
+
 internal object BottomNavScreenResourceBuilderLegacyFingerprint : Fingerprint(
     definingClass = "Lcom/reddit/launch/bottomnav/BottomNavScreen;",
     returnType = "L",
@@ -216,11 +353,11 @@ internal object SubredditToolbarFingerprint : Fingerprint(
     returnType = "V",
     filters = listOf(
         string("subreddit_toolbar_search_button"),
-        // Modifier testTag.
+        // Modifier testTag. 2026.48.0 moves the modifier to another register in between.
         methodCall(
             parameters = listOf("L", "Ljava/lang/String;"),
             returnType = "L",
-            location = MatchAfterImmediately()
+            location = MatchAfterWithin(2)
         ),
         // Icon button: icon, label, content description, click label, expanded, click,
         // modifier, interaction source, composer, changed flags.
@@ -301,12 +438,8 @@ internal object BottomNavTabClickInvokeFingerprint : Fingerprint(
         // Tab UI model of the clicked tab.
         fieldAccess(
             opcode = Opcode.IGET_OBJECT,
-            definingClass = "this"
-        ),
-        fieldAccess(
-            opcode = Opcode.IGET_OBJECT,
-            type = "Lcom/reddit/launch/bottomnav/BottomNavTab;",
-            location = MatchAfterImmediately()
+            definingClass = "this",
+            type = { BottomNavTabUiModelToStringFingerprint.originalClassDef.type }
         ),
         fieldAccess(
             opcode = Opcode.SGET_OBJECT,
@@ -452,6 +585,55 @@ internal object MyAuthoredCustomFeedsListFingerprint : Fingerprint(
         methodCall(
             definingClass = "Lcom/reddit/domain/model/listing/Listing;",
             name = "<init>"
+        )
+    )
+)
+
+internal object CustomFeedShortcutIncludedFingerprint : Fingerprint(
+    definingClass = "Lapp/morphe/extension/reddit/patches/CustomFeedShortcut;",
+    name = "isShortcutIncluded",
+    returnType = "Z",
+    parameters = listOf()
+)
+
+/**
+ * Session getter of the bottom navigation screen.
+ */
+internal object BottomNavScreenSessionFingerprint : Fingerprint(
+    definingClass = "Lcom/reddit/launch/bottomnav/BottomNavScreen;",
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "Lcom/reddit/session/Session;",
+    parameters = listOf()
+)
+
+/**
+ * Navigates to a user's profile screen, pushing it over the current tab.
+ */
+internal object ProfileScreenNavigatorFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf(
+        "Landroid/content/Context;",
+        "Ljava/lang/String;",
+        "Z",
+        "Lcom/reddit/profile/navigation/UserProfileDestination;",
+        "Lcom/reddit/analytics/goodvisits/screenreferrer/AnalyticsScreenReferrer;",
+        "Z"
+    ),
+    filters = listOf(
+        string("username"),
+        methodCall(
+            opcode = Opcode.INVOKE_DIRECT,
+            definingClass = "Lcom/reddit/profile/ui/screens/detail/ProfileDetailsScreen;",
+            name = "<init>"
+        ),
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC,
+            returnType = "V",
+            parameters = listOf(
+                "Landroid/content/Context;",
+                "Lcom/reddit/screen/BaseScreen;",
+                "L"
+            )
         )
     )
 )

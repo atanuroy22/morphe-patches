@@ -1,6 +1,10 @@
 /*
  * Copyright 2026 Morphe.
- * https://github.com/MorpheApp/morphe-patches
+ * https://github.com/MorpheApp/morphe-patches/pull/4
+ * https://github.com/MorpheApp/morphe-patches/pull/654
+ * https://github.com/MorpheApp/morphe-patches/pull/4696
+ * https://github.com/MorpheApp/morphe-patches/pull/4422
+ * https://github.com/MorpheApp/morphe-patches/pull/6375
  *
  * Original hard forked code:
  * https://github.com/ReVanced/revanced-patches/commit/724e6d61b2ecd868c1a9a37d465a688e83a74799
@@ -19,14 +23,10 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.facebook.litho.ComponentHost;
-import com.facebook.litho.TextContent;
 import com.google.android.libraries.youtube.rendering.ui.pivotbar.PivotBar;
 import com.google.protobuf.MessageLite;
 
-import java.io.IOException;
 import java.lang.ref.WeakReference;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
@@ -37,6 +37,7 @@ import java.util.Map;
 import app.morphe.extension.shared.ByteTrieSearch;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.patches.ElementHostsPatch;
 import app.morphe.extension.shared.patches.components.BufferAsciiStrings;
 import app.morphe.extension.shared.patches.components.ByteArrayFilterGroup;
 import app.morphe.extension.shared.patches.components.ByteArrayFilterGroupList;
@@ -47,8 +48,8 @@ import app.morphe.extension.shared.patches.components.StringFilterGroupList;
 import app.morphe.extension.shared.settings.BooleanSetting;
 import app.morphe.extension.shared.innertube.GuideResponseOuterClass.NavigationEndpoint;
 import app.morphe.extension.shared.innertube.PushNotification.PushNotificationSupportedRenderers;
+import app.morphe.extension.shared.patches.RenderNextElementsPatch;
 import app.morphe.extension.youtube.patches.LayoutReloadObserverPatch;
-import app.morphe.extension.youtube.patches.utils.FeedVideoCardsPatch;
 import app.morphe.extension.youtube.patches.utils.ProtoNode;
 import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.shared.EngagementPanel;
@@ -77,15 +78,15 @@ public final class ShortsFilter extends Filter {
      */
     private static final int ENDPOINT_LIVE_STREAM_FIELD = 45;
     /**
-     * Field number of the sequence params in the ReelWatchEndpoint.
+     * ReelWatchEndpoint params for loading the other Shorts in a horizontal carousel.
      */
     private static final int ENDPOINT_SEQUENCE_PARAMS_FIELD = 66;
     /**
      * Element of the survey page about the previous page of the Shorts sequence,
      * such as "What did you think of the last post?". The page has no video.
      */
-    private static final byte[] FOLLOW_UP_SURVEY_ELEMENT =
-            "reel_watch_follow_up_survey".getBytes(StandardCharsets.US_ASCII);
+    private static final ByteTrieSearch FOLLOW_UP_SURVEY_ELEMENT = new ByteTrieSearch(
+            ByteTrieSearch.convertStringsToBytes("reel_watch_follow_up_survey"));
     /**
      * Vertical padding between the bottom of the screen and the seekbar, when the Shorts navigation bar is hidden.
      */
@@ -94,16 +95,20 @@ public final class ShortsFilter extends Filter {
             isPatchIncluded() && Settings.HIDE_SHORTS_ACTION_BUTTON_LABELS.get();
     private static final boolean HIDE_SHORTS_NAVIGATION_BAR = Settings.HIDE_SHORTS_NAVIGATION_BAR.get();
     /**
-     * Path from an entry of the Shorts sequence to the params of a horizontal carousel:
-     * entry command, ReelWatchEndpoint extension of the command, sequence params.
-     * If the params are set, the Shorts player shows the Short as the first page of a carousel
-     * of Shorts that are swiped horizontally, and loads the other pages with the params.
-     */
-    private static final int[] HORIZONTAL_SEQUENCE_PARAMS_PATH = {1, 139608561, 66};
-    /**
      * Videos of the modern home feed layout. The Shorts tab of a channel uses the same element.
      */
     private static final String MODERN_FEED_LOCKUP_PATH = "lockup.e";
+    /**
+     * Shorts of a channel, on its Home and Shorts tabs, whose Shorts lockup is also a match of
+     * {@link #MODERN_FEED_LOCKUP_PATH}. The Shorts of the search results can use it too.
+     */
+    private static final String CHANNEL_SHORTS_IDENTIFIER = "shorts_pivot_item";
+    /**
+     * Path from the ReelWatchEndpoint to the command that only promotions of YouTube itself have,
+     * such as the 'Get Premium' page of the YouTube channel. The Shorts player runs the command
+     * when it shows the page, and the command marks the promotion as seen.
+     */
+    private static final int[] PROMOTION_COMMAND_PATH = {22, 174116574, 1, 204158123};
     private static final String REEL_CHANNEL_BAR_PATH = "reel_channel_bar.e";
     /**
      * For paid promotion label and subscribe button that appears in the channel bar.
@@ -203,7 +208,7 @@ public final class ShortsFilter extends Filter {
 
         channelProfile = new StringFilterGroup(
                 Settings.HIDE_SHORTS_CHANNEL,
-                "shorts_pivot_item"
+                CHANNEL_SHORTS_IDENTIFIER
         );
 
         channelProfileShelfHeader = new ByteArrayFilterGroup(
@@ -637,6 +642,12 @@ public final class ShortsFilter extends Filter {
                 if (Utils.contains(path, MODERN_FEED_LOCKUP_PATH) && !contextInterface.isHomeFeedOrRelatedVideo()) {
                     return false;
                 }
+                // The Shorts of a channel have their own setting, as checked by the identifier. The Shorts of
+                // the Home tab of a channel are not in a horizontal collection, so the check above takes them
+                // for the Home feed.
+                if (Utils.startsWith(path, CHANNEL_SHORTS_IDENTIFIER) && !NavigationBar.isSearchBarActive()) {
+                    return false;
+                }
                 // When a video is autoplaying in the feed, no new components are drawn on the screen.
                 // Therefore, filtering is skipped when the current PlayerType is [INLINE_MINIMAL].
                 return PlayerType.getCurrent() != PlayerType.INLINE_MINIMAL
@@ -828,7 +839,21 @@ public final class ShortsFilter extends Filter {
 
     /**
      * Injection point.
-     * Removes the live streams, posts and surveys from the Shorts sequence, because hiding
+     *
+     * @param originalValue If the layout manager of the Shorts pager can scroll vertically.
+     * @return If a touch or a mouse wheel can scroll the Shorts pager vertically.
+     */
+    public static boolean allowVerticalSwiping(boolean originalValue) {
+        return originalValue && !Settings.DISABLE_SHORTS_VERTICAL_SWIPING.get();
+    }
+
+    public static boolean disablePullToRefresh() {
+        return Settings.DISABLE_SHORTS_VERTICAL_SWIPING.get();
+    }
+
+    /**
+     * Injection point.
+     * Removes the live streams, posts, promotions and surveys from the Shorts sequence, because hiding
      * their components would leave empty pages. Removes the params of the horizontal carousels,
      * so these Shorts are regular Shorts.
      *
@@ -841,13 +866,16 @@ public final class ShortsFilter extends Filter {
             final boolean disableHorizontalSwiping = Settings.DISABLE_SHORTS_HORIZONTAL_SWIPING.get();
             final boolean hideLive = Settings.HIDE_SHORTS_LIVE_STREAMS.get();
             final boolean hidePosts = Settings.HIDE_SHORTS_POSTS.get();
+            // The setting is from Hide ads.
+            final boolean hidePromotions = AdsFilter.isPatchIncluded() && Settings.HIDE_YOUTUBE_PREMIUM_PROMOTIONS.get();
             // The setting is from Hide layout components.
             final boolean hideSurveys = LayoutComponentsFilter.isPatchIncluded() && Settings.HIDE_SURVEYS.get();
-            if (response == null || !(disableHorizontalSwiping || hideLive || hidePosts || hideSurveys)) {
+            if (response == null || !(disableHorizontalSwiping || hideLive || hidePosts || hidePromotions || hideSurveys)) {
                 return null;
             }
 
-            List<ProtoNode> message = ProtoNode.parse(response.toByteArray());
+            // Recursively parsing Shorts layouts can exhaust the heap.
+            List<ProtoNode> message = ProtoNode.parseShallow(response.toByteArray());
             if (message == null) {
                 return null;
             }
@@ -861,9 +889,9 @@ public final class ShortsFilter extends Filter {
                     continue;
                 }
 
-                byte[] entry = field.getPayload();
-                List<ProtoNode> endpoint = getMessage(entry);
-                final String removedPageType = getRemovedPageType(entry, endpoint, hideLive, hidePosts, hideSurveys);
+                List<ProtoNode> endpoint = parseMessagePath(field.parseChildren(), REEL_WATCH_ENDPOINT_PATH);
+                String removedPageType = getRemovedPageType(field, endpoint,
+                        hideLive, hidePosts, hidePromotions, hideSurveys);
                 if (removedPageType != null) {
                     Logger.printDebug(() -> "Removing " + removedPageType + " from Shorts sequence response");
                     iterator.remove();
@@ -871,11 +899,11 @@ public final class ShortsFilter extends Filter {
                     continue;
                 }
 
-                if (disableHorizontalSwiping && ProtoNode.field(endpoint, ENDPOINT_SEQUENCE_PARAMS_FIELD) != null) {
-                    byte[] entryWithoutCarousel = removeField(entry, HORIZONTAL_SEQUENCE_PARAMS_PATH, 0);
-                    if (entryWithoutCarousel != null) {
+                if (disableHorizontalSwiping) {
+                    ProtoNode params = ProtoNode.field(endpoint, ENDPOINT_SEQUENCE_PARAMS_FIELD);
+                    if (params != null) {
                         Logger.printDebug(() -> "Removing horizontal carousel from Shorts sequence response");
-                        field.setPayload(entryWithoutCarousel);
+                        params.remove();
                         modified = true;
                     }
                 }
@@ -889,33 +917,24 @@ public final class ShortsFilter extends Filter {
     }
 
     /**
-     * Each level is parsed from its own bytes, like {@link #removeField(byte[], int[], int)}.
-     *
-     * @return The fields of the message at {@link #REEL_WATCH_ENDPOINT_PATH}, or null if there is no such message.
-     */
-    @Nullable
-    private static List<ProtoNode> getMessage(byte[] message) {
-        List<ProtoNode> fields = ProtoNode.parse(message);
-        for (int fieldNumber : REEL_WATCH_ENDPOINT_PATH) {
-            fields = parseMessageField(fields, fieldNumber);
-        }
-        return fields;
-    }
-
-    /**
      * @param endpoint Fields of the ReelWatchEndpoint of the entry, or null if the entry has none.
      * @return The type of page to remove, or null to keep the entry.
      */
     @Nullable
-    private static String getRemovedPageType(byte[] entry, @Nullable List<ProtoNode> endpoint,
-                                             boolean hideLive, boolean hidePosts, boolean hideSurveys) {
+    private static String getRemovedPageType(ProtoNode entry, @Nullable List<ProtoNode> endpoint, boolean hideLive,
+                                             boolean hidePosts, boolean hidePromotions, boolean hideSurveys) {
+        // Promotions have the content type of a regular Short.
+        if (hidePromotions && parseMessagePath(endpoint, PROMOTION_COMMAND_PATH) != null) {
+            return "promotion";
+        }
+
         ProtoNode contentTypeField = ProtoNode.field(parseMessageField(endpoint, ENDPOINT_CONTENT_FIELD), CONTENT_TYPE_FIELD);
         Long contentType = contentTypeField == null ? null : contentTypeField.getVarint();
         if (contentType == null) {
             if (hideLive && ProtoNode.field(endpoint, ENDPOINT_LIVE_STREAM_FIELD) != null) {
                 return "live stream";
             }
-            return hideSurveys && FeedVideoCardsPatch.contains(entry, FOLLOW_UP_SURVEY_ELEMENT)
+            return hideSurveys && entry.payloadContains(FOLLOW_UP_SURVEY_ELEMENT)
                     ? "survey"
                     : null;
         }
@@ -930,39 +949,23 @@ public final class ShortsFilter extends Filter {
     }
 
     /**
-     * @return The fields of the message field, parsed from its own bytes, or null if there is no such field.
+     * @return The nested message, or null if the field is missing or invalid.
      */
     @Nullable
     private static List<ProtoNode> parseMessageField(@Nullable List<ProtoNode> message, int fieldNumber) {
         ProtoNode field = ProtoNode.field(message, fieldNumber);
-        return field == null ? null : ProtoNode.parse(field.getPayload());
+        return field == null ? null : field.parseChildren();
     }
 
     /**
-     * Each level is parsed from its own bytes, because the parser keeps a message field
-     * as text if its bytes happen to be valid text.
-     *
-     * @param path Field numbers of the message fields that contain the field, then the field number of the field.
-     * @return The message without the field, or null if the message has no such field.
+     * @return The fields of the message at the path, or null if there is no such message.
      */
     @Nullable
-    private static byte[] removeField(byte[] message, int[] path, int depth) throws IOException {
-        List<ProtoNode> fields = ProtoNode.parse(message);
-        ProtoNode field = ProtoNode.field(fields, path[depth]);
-        if (field == null) {
-            return null;
+    private static List<ProtoNode> parseMessagePath(@Nullable List<ProtoNode> message, int[] path) {
+        for (int fieldNumber : path) {
+            message = parseMessageField(message, fieldNumber);
         }
-
-        if (depth == path.length - 1) {
-            fields.remove(field);
-        } else {
-            byte[] payload = removeField(field.getPayload(), path, depth + 1);
-            if (payload == null) {
-                return null;
-            }
-            field.setPayload(payload);
-        }
-        return ProtoNode.write(fields);
+        return message;
     }
 
     /**
@@ -1020,6 +1023,8 @@ public final class ShortsFilter extends Filter {
                     }
                     // A text or a view other than an empty Litho host, such as the bar of another feature.
                     // A Litho host without children or texts is what is left of a hidden bar.
+                    // RenderNext draws the texts and images of its views, and a RenderNext view
+                    // that draws neither, such as a background, is empty too.
                     ArrayDeque<View> views = new ArrayDeque<>();
                     views.add(container);
                     while (!views.isEmpty()) {
@@ -1027,15 +1032,17 @@ public final class ShortsFilter extends Filter {
                         if (view.getVisibility() != View.VISIBLE) {
                             continue;
                         }
-                        if (view instanceof ComponentHost host) {
-                            TextContent textContent = host.getTextContent();
-                            if (textContent != null && !textContent.getTextItems().isEmpty()) {
+                        if (RenderNextElementsPatch.isRenderNextView(view)) {
+                            if (!ElementHostsPatch.getTexts(view).isEmpty()
+                                    || !RenderNextElementsPatch.getDrawnImages(view).isEmpty()) {
                                 return true;
                             }
-                        } else if (!(view instanceof ViewGroup)) {
+                        } else if (!(view instanceof ViewGroup) || !ElementHostsPatch.getTexts(view).isEmpty()) {
                             return true;
                         }
-                        ViewGroup group = (ViewGroup) view;
+                        if (!(view instanceof ViewGroup group)) {
+                            continue;
+                        }
                         for (int i = 0, count = group.getChildCount(); i < count; i++) {
                             views.add(group.getChildAt(i));
                         }
@@ -1065,6 +1072,23 @@ public final class ShortsFilter extends Filter {
         } catch (Exception ex) {
             Logger.printException(() -> "hideEmptyBottomActionBar failure", ex);
         }
+    }
+
+    /**
+     * Injection point.
+     * <p>
+     * The header with the back button, title, search and menu buttons is hidden in the layout
+     * until the app shows it. Without the header view the app does not set it up or show it.
+     *
+     * @return The header, or null if it's hidden.
+     */
+    @Nullable
+    public static View hideShortsHeader(@Nullable View header) {
+        if (header != null && Settings.HIDE_SHORTS_HEADER.get()) {
+            header.setVisibility(View.GONE);
+            return null;
+        }
+        return header;
     }
 
     /**
@@ -1144,6 +1168,19 @@ public final class ShortsFilter extends Filter {
 
     public static boolean isHideShortsActionButtonLabelsEnabled() {
         return HIDE_SHORTS_ACTION_BUTTON_LABELS;
+    }
+
+    /**
+     * @return If all action buttons of the Shorts player that have a setting to hide them are hidden.
+     */
+    public static boolean areAllShortsActionButtonsHidden() {
+        return isPatchIncluded()
+                && Settings.HIDE_SHORTS_LIKE_BUTTON.get()
+                && Settings.HIDE_SHORTS_COMMENTS_BUTTON.get()
+                && Settings.HIDE_SHORTS_SAVE_BUTTON.get()
+                && Settings.HIDE_SHORTS_SHARE_BUTTON.get()
+                && Settings.HIDE_SHORTS_REMIX_BUTTON.get()
+                && Settings.HIDE_SHORTS_SOUND_BUTTON.get();
     }
 
     @SuppressWarnings("SameReturnValue")

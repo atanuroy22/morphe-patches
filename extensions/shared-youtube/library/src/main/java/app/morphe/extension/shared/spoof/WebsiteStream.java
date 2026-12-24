@@ -2,6 +2,7 @@
  * Copyright 2026 Morphe.
  * https://github.com/MorpheApp/morphe-patches/pull/4764
  * https://github.com/MorpheApp/morphe-patches/pull/5208
+ * https://github.com/MorpheApp/morphe-patches/pull/6439
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
  */
@@ -65,7 +66,7 @@ public final class WebsiteStream {
 
     // StreamProtectionStatus.status.
     static final int STATUS_OK = 1;
-    private static final int STATUS_ATTESTATION_PENDING = 2;
+    static final int STATUS_ATTESTATION_PENDING = 2;
     private static final int STATUS_ATTESTATION_REQUIRED = 3;
 
     /**
@@ -132,6 +133,12 @@ public final class WebsiteStream {
     @GuardedBy("this")
     private int lastStatus = -1;
 
+    /**
+     * If the server waited for the ads of the session before it gave the first stream protection status.
+     */
+    @GuardedBy("this")
+    private boolean adsInSession;
+
     private WebsiteStream(String videoId, ClientType client, WebsiteSession.Session session) {
         this.videoId = videoId;
         this.client = client;
@@ -185,12 +192,13 @@ public final class WebsiteStream {
     }
 
     /**
-     * @param uri       The stream url of the request.
-     * @param body      The body of the request.
-     * @param callbacks Native callbacks of the request, which are also given the response.
+     * @param uri        The stream url of the request.
+     * @param message    The body of the request, decompressed if the app compressed it.
+     * @param compressed If the app compressed the body, so the new body must be compressed too.
+     * @param callbacks  Native callbacks of the request, which are also given the response.
      * @return The request to start.
      */
-    static MediaHttpRequest onMediaRequest(MediaHttpRequest request, Uri uri, byte[] body,
+    static MediaHttpRequest onMediaRequest(MediaHttpRequest request, Uri uri, byte[] message, boolean compressed,
                                            Object callbacks, Locale locale) throws IOException {
         String streamId = uri.getQueryParameter("id");
         WebsiteStream stream = streamId == null ? null : streams.get(streamId);
@@ -204,12 +212,14 @@ public final class WebsiteStream {
         byte[] clientInfo = session.clientInfo != null
                 ? session.clientInfo
                 : SabrRequestBody.buildClientInfo(stream.client, locale);
-        byte[] newBody = SabrRequestBody.replaceClientInfo(body, clientInfo, session.poToken,
+        byte[] newMessage = SabrRequestBody.replaceClientInfo(message, clientInfo, session.poToken,
                 stream.contexts.toSend(), session.ustreamerConfig);
+        byte[] newBody = compressed ? SabrRequestBody.compress(newMessage) : newMessage;
 
         responseReaders.put(callbacks, new ResponseReader(stream, new SabrResponseReader(stream::onPart,
                 SabrContexts.PART_SABR_CONTEXT_UPDATE, SabrContexts.PART_SABR_CONTEXT_SENDING_POLICY,
-                PART_MEDIA_HEADER, PART_SABR_ERROR).hideParts(PART_SABR_SEEK, WebsiteStream::isSegmentStartSeek)));
+                PART_MEDIA_HEADER, PART_SABR_ERROR, SabrReadaheadLimit.PART_NEXT_REQUEST_POLICY)
+                .hideParts(PART_SABR_SEEK, WebsiteStream::isSegmentStartSeek)));
 
         return request.patch_withBodyAndHeaders(newBody, getHeaders(request, stream.client));
     }
@@ -273,6 +283,12 @@ public final class WebsiteStream {
             Logger.printDebug(() -> client + " stream protection status: " + status
                     + " previous: " + previous + " video: " + videoId);
         }
+        if (previous < 0 && !adsInSession) {
+            WebsiteSession.onSessionStatus(session, status == STATUS_OK);
+        }
+        if (status == STATUS_OK && previous != STATUS_OK) {
+            WebsiteSession.onSessionAttested(session);
+        }
         if (status == STATUS_ATTESTATION_REQUIRED) {
             onFailure("attestation required");
         } else if (status == STATUS_ATTESTATION_PENDING && previous < 0) {
@@ -297,6 +313,8 @@ public final class WebsiteStream {
             contexts.onPart(partType, part);
         } else if (partType == PART_SABR_ERROR) {
             onFailure("SABR error");
+        } else if (partType == SabrReadaheadLimit.PART_NEXT_REQUEST_POLICY) {
+            onNextRequestPolicy(part);
         } else if (partType == PART_MEDIA_HEADER) {
             try {
                 String mediaVideoId = readMediaVideoId(part);
@@ -309,6 +327,35 @@ public final class WebsiteStream {
             } catch (IOException ex) {
                 Logger.printInfo(() -> "Could not read media header", ex);
             }
+        }
+    }
+
+    /**
+     * Before the first stream protection status, a request policy with a backoff means the server put ads
+     * in the session, and waits for them before it sends any media and the status.
+     */
+    private void onNextRequestPolicy(byte[] part) {
+        try {
+            CodedInputStream input = CodedInputStream.newInstance(part);
+            for (int tag; (tag = input.readTag()) != 0; ) {
+                if (WireFormat.getTagFieldNumber(tag) == SabrReadaheadLimit.POLICY_BACKOFF_TIME_MS_FIELD
+                        && WireFormat.getTagWireType(tag) == WireFormat.WIRETYPE_VARINT) {
+                    final long backoffMs = input.readInt64();
+                    synchronized (this) {
+                        if (backoffMs <= 0 || lastStatus >= 0 || adsInSession) {
+                            return;
+                        }
+                        adsInSession = true;
+                    }
+                    Logger.printDebug(() -> client + " server waits " + backoffMs
+                            + " ms for the ads of the session of: " + videoId);
+                    WebsiteSession.onSessionAds(session);
+                    return;
+                }
+                input.skipField(tag);
+            }
+        } catch (IOException ex) {
+            Logger.printInfo(() -> "Could not read next request policy", ex);
         }
     }
 

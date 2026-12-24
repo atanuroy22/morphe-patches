@@ -17,18 +17,25 @@ import android.preference.PreferenceScreen;
 import android.widget.Toolbar;
 
 import app.morphe.extension.shared.Logger;
-import app.morphe.extension.shared.patches.GmsCoreSupportPatch;
-import app.morphe.extension.shared.settings.SharedYouTubeSettings;
-import app.morphe.extension.shared.settings.preference.NewSettingsIndicator;
 import app.morphe.extension.shared.settings.preference.ToolbarPreferenceFragment;
+import app.morphe.extension.shared.settings.search.BaseSearchViewController;
 import app.morphe.extension.youtube.patches.HideStatusBarPatch;
+import app.morphe.extension.youtube.patches.captions.CaptionSettingsMigration;
+import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.settings.YouTubeActivityHook;
+import app.morphe.extension.youtube.settings.search.YouTubeSearchViewController;
 
 /**
  * Preference fragment for Morphe settings.
  */
 @SuppressWarnings("deprecation")
 public class YouTubePreferenceFragment extends ToolbarPreferenceFragment {
+    @Override
+    protected String prepareImportedSettings(String replacementSettings) {
+        return CaptionSettingsMigration.prepareBackup(replacementSettings,
+                Settings.CAPTION_STYLE.get(), Settings.BILINGUAL_CAPTION_STYLE.get());
+    }
+
     /**
      * The main PreferenceScreen used to display the current set of preferences.
      */
@@ -43,27 +50,7 @@ public class YouTubePreferenceFragment extends ToolbarPreferenceFragment {
 
         try {
             preferenceScreen = getPreferenceScreen();
-            sortPreferenceGroups(preferenceScreen);
-            setPreferenceScreenToolbar(preferenceScreen);
-
-            // Clunky work around until preferences are custom classes that manage themselves.
-            // A mount (root) install has its branding applied while patching and cannot change
-            // it at runtime. But the preferences must be added during patching because of
-            // difficulties detecting during patching if it's a root installation. So instead
-            // the non-functional preferences are removed during runtime.
-            if (GmsCoreSupportPatch.isPackageNameOriginal()) {
-                removePreferences(
-                        SharedYouTubeSettings.CUSTOM_BRANDING_ICON.key,
-                        SharedYouTubeSettings.CUSTOM_BRANDING_NOTIFICATION_ICON.key,
-                        SharedYouTubeSettings.CUSTOM_BRANDING_NAME.key);
-            }
-
-            // The search bar of the main screen has an About button instead.
-            if (SharedYouTubeSettings.SETTINGS_SEARCH_BAR.get()) {
-                removePreferences("morphe_about");
-            }
-
-            NewSettingsIndicator.markNewPreferences(preferenceScreen);
+            initializeMainScreen(preferenceScreen);
 
             Activity activity = getActivity();
             Intent intent = activity.getIntent();
@@ -106,14 +93,6 @@ public class YouTubePreferenceFragment extends ToolbarPreferenceFragment {
     }
 
     /**
-     * Sets toolbar for all nested preference screens.
-     */
-    @Override
-    protected void customizeToolbar(Toolbar toolbar) {
-        YouTubeActivityHook.setToolbarLayoutParams(toolbar);
-    }
-
-    /**
      * Perform actions after toolbar setup.
      */
     @Override
@@ -124,6 +103,12 @@ public class YouTubePreferenceFragment extends ToolbarPreferenceFragment {
                 && YouTubeActivityHook.searchViewController.isSearchActive()) {
             toolbar.post(() -> YouTubeActivityHook.searchViewController.closeSearch());
         }
+    }
+
+    @Override
+    protected BaseSearchViewController createSubPageSearchController(
+            Activity activity, Toolbar toolbar, PreferenceScreen subPage) {
+        return new YouTubeSearchViewController(activity, toolbar, subPage, this);
     }
 
     /**

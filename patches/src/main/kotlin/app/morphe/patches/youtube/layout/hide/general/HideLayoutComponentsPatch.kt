@@ -1,6 +1,7 @@
 /*
  * Copyright 2026 Morphe.
  * https://github.com/MorpheApp/morphe-patches
+ * https://github.com/MorpheApp/morphe-patches/pull/6375
  *
  * Original hard forked code:
  * https://github.com/ReVanced/revanced-patches/commit/724e6d61b2ecd868c1a9a37d465a688e83a74799
@@ -10,6 +11,7 @@
 
 package app.morphe.patches.youtube.layout.hide.general
 
+import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.Match
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
@@ -28,6 +30,7 @@ import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.numberOfParameterRegistersLogical
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patcher.util.smali.ExternalLabel
+import app.morphe.patches.shared.layout.comments.hookCommentsInfoButton
 import app.morphe.patches.shared.misc.fix.proto.fixProtoLibraryPatch
 import app.morphe.patches.shared.misc.litho.context.EXTENSION_CONTEXT_INTERFACE
 import app.morphe.patches.shared.misc.litho.filter.addLithoFilter
@@ -43,19 +46,22 @@ import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.shared.misc.settings.preference.TextPreference
 import app.morphe.patches.shared.misc.settings.preference.noTitleUnsortedPreferenceCategory
 import app.morphe.patches.shared.misc.settings.preference.screenInfoPreferenceCategory
+import app.morphe.patches.shared.misc.settings.preference.switchesDialogPreference
 import app.morphe.patches.shared.misc.spans.addSpanFilter
 import app.morphe.patches.shared.misc.spans.inclusiveSpanPatch
-import app.morphe.patches.shared.misc.textcomponent.hookLithoSpannableString
 import app.morphe.patches.shared.misc.textcomponent.hookSpannableStringResult
 import app.morphe.patches.shared.misc.textcomponent.lithoSpannableStringPatch
-import app.morphe.patches.shared.misc.textcomponent.textComponentPatch
 import app.morphe.patches.youtube.ad.injectHideViewCall
 import app.morphe.patches.youtube.layout.hide.shelves.hideHorizontalShelvesPatch
 import app.morphe.patches.youtube.layout.hide.updatescreen.hideUpdateScreenPatch
 import app.morphe.patches.youtube.misc.engagement.engagementPanelHookPatch
 import app.morphe.patches.youtube.misc.litho.filter.lithoFilterPatch
+import app.morphe.patches.youtube.misc.litho.rendernext.hookRenderNextSpannableString
+import app.morphe.patches.youtube.misc.litho.rendernext.hookRenderNextTouch
+import app.morphe.patches.youtube.misc.litho.rendernext.renderNextHookPatch
 import app.morphe.patches.youtube.misc.litho.node.treeNodeElementHookPatch
 import app.morphe.patches.youtube.misc.navigation.addBrowseIdHook
+import app.morphe.patches.youtube.misc.navigation.addBrowseResponseTabsHook
 import app.morphe.patches.youtube.misc.navigation.addSearchResultsHook
 import app.morphe.patches.youtube.misc.navigation.browseIdHookPatch
 import app.morphe.patches.youtube.misc.navigation.navigationBarHookPatch
@@ -64,17 +70,24 @@ import app.morphe.patches.youtube.misc.playservice.is_21_11_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_20_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_23_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_25_or_greater
+import app.morphe.patches.youtube.misc.playservice.is_21_35_or_greater
 import app.morphe.patches.youtube.misc.playservice.is_21_46_or_greater
+import app.morphe.patches.youtube.misc.playservice.is_21_49_or_greater
 import app.morphe.patches.youtube.misc.playservice.versionCheckPatch
 import app.morphe.patches.youtube.misc.proto.elementProtoParserHookPatch
 import app.morphe.patches.youtube.misc.proto.entityPayloadHookPatch
 import app.morphe.patches.youtube.misc.proto.hookEntityPayload
+import app.morphe.patches.youtube.misc.sectionlist.sectionListHookPatch
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
+import app.morphe.patches.youtube.misc.toolbar.hookToolBar
+import app.morphe.patches.youtube.misc.toolbar.toolBarHookPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
 import app.morphe.patches.youtube.shared.ModernRelateVideoOverlayFingerprint
 import app.morphe.patches.youtube.shared.RelateVideoOverlayLayoutParamFingerprint
 import app.morphe.patches.youtube.video.speed.custom.TapAndHoldSpeedFingerprint
+import app.morphe.util.ResourceGroup
+import app.morphe.util.copyResources
 import app.morphe.util.findInstructionIndicesReversedOrThrow
 import app.morphe.util.fiveRegisters
 import app.morphe.util.indexOfFirstInstructionOrThrow
@@ -106,6 +119,12 @@ private const val VIEW_COUNT_FILTER =
     "Lapp/morphe/extension/youtube/patches/components/ViewCountFilter;"
 private const val VIDEO_DURATION_FILTER =
     "Lapp/morphe/extension/youtube/patches/components/VideoDurationFilter;"
+private const val WATCHED_VIDEO_FILTER =
+    "Lapp/morphe/extension/youtube/patches/components/WatchedVideoFilter;"
+private const val UNWATCHED_VIDEOS_BUTTON =
+    "Lapp/morphe/extension/youtube/patches/UnwatchedVideosButton;"
+private const val UNWATCHED_CHANNEL_BUTTON =
+    "Lapp/morphe/extension/youtube/patches/UnwatchedChannelButton;"
 private const val CUSTOM_FILTER =
     "Lapp/morphe/extension/youtube/patches/components/CustomFilter;"
 private const val KEYWORD_FILTER =
@@ -116,14 +135,17 @@ private const val SEARCH_LINKS_FILTER =
     "Lapp/morphe/extension/youtube/patches/spans/SearchLinksFilter;"
 
 /**
- * The method of [ChannelTabBuilderLegacyFingerprint], to find the calls to it.
- * Some versions, such as 20.26 and 20.51, have it in more than one tabs bar. They all implement
- * the same interface method, so the method of any of them is called the same way.
+ * The method of [ChannelTabBuilderFingerprint] or [ChannelTabBuilderLegacyFingerprint], to find the calls to it.
+ * Some versions have it in more than one tabs bar. They all implement the same interface method,
+ * so the call is the same for all of them.
  */
-private val channelTabBuilderLegacyMethod: Method
-    get() = ChannelTabBuilderLegacyFingerprint.matchAll().map { it.originalMethod }
+private fun Fingerprint.channelTabBuilderMethod(): Method =
+    matchAll().map { it.originalMethod }
         .distinctBy { method -> method.returnType to method.parameterTypes.map { it.toString() } }
         .single()
+
+private val channelTabBuilderLegacyMethod: Method
+    get() = ChannelTabBuilderLegacyFingerprint.channelTabBuilderMethod()
 
 val hideLayoutComponentsPatch = patch(
     name = "Hide layout components",
@@ -135,6 +157,8 @@ val hideLayoutComponentsPatch = patch(
         engagementPanelHookPatch,
         navigationBarHookPatch,
         browseIdHookPatch,
+        sectionListHookPatch,
+        toolBarHookPatch,
         versionCheckPatch,
         hideHorizontalShelvesPatch,
         hideUpdateScreenPatch,
@@ -143,13 +167,18 @@ val hideLayoutComponentsPatch = patch(
         fixProtoLibraryPatch,
         treeNodeElementHookPatch,
         inclusiveSpanPatch,
-        textComponentPatch,
-        lithoSpannableStringPatch
+        lithoSpannableStringPatch,
+        renderNextHookPatch,
     )
 
     compatibleWith(COMPATIBILITY_YOUTUBE)
 
     execute {
+        copyResources(
+            "unwatchedvideos",
+            ResourceGroup("drawable", "morphe_unwatched_videos_button.xml")
+        )
+
         setExtensionIsPatchIncluded(LAYOUT_COMPONENTS_FILTER)
 
         PreferenceScreen.PLAYER.addPreferences(
@@ -159,29 +188,69 @@ val hideLayoutComponentsPatch = patch(
                     SwitchPreference("morphe_hide_ai_generated_video_summary_section"),
                     SwitchPreference("morphe_hide_ask_section"),
                     SwitchPreference("morphe_hide_attributes_section", summary = true),
-                    SwitchPreference("morphe_hide_channel_links_section"),
                     SwitchPreference("morphe_hide_chapters_section"),
                     SwitchPreference("morphe_hide_corrections_section"),
-                    SwitchPreference("morphe_hide_course_progress_section"),
                     SwitchPreference("morphe_hide_explore_section", summary = true),
-                    SwitchPreference("morphe_hide_explore_course_section"),
                     SwitchPreference("morphe_hide_explore_podcast_section"),
-                    SwitchPreference("morphe_hide_featured_channels_section"),
-                    SwitchPreference("morphe_hide_featured_links_section"),
-                    SwitchPreference("morphe_hide_featured_playlists_section"),
-                    SwitchPreference("morphe_hide_featured_videos_section"),
                     SwitchPreference("morphe_hide_hashtag_section"),
                     SwitchPreference("morphe_hide_how_this_was_made_section"),
                     SwitchPreference("morphe_hide_hype_points"),
                     SwitchPreference("morphe_hide_info_cards_section"),
-                    SwitchPreference("morphe_hide_key_concepts_section"),
-                    SwitchPreference("morphe_hide_quizzes_section"),
                     SwitchPreference("morphe_hide_search_inside_this_video_section"),
                     SwitchPreference("morphe_hide_subscribe_button"),
                     SwitchPreference("morphe_hide_transcript_section"),
-                    SwitchPreference("morphe_hide_video_details_section")
+                    SwitchPreference("morphe_hide_video_details_section"),
+                    PreferenceCategory(
+                        key = "morphe_hide_description_featured_category",
+                        sorting = Sorting.UNSORTED,
+                        preferences = setOf(
+                            SwitchPreference("morphe_hide_featured_videos_section"),
+                            SwitchPreference("morphe_hide_featured_playlists_section"),
+                            SwitchPreference("morphe_hide_featured_channels_section"),
+                            SwitchPreference("morphe_hide_featured_links_section"),
+                            SwitchPreference("morphe_hide_channel_links_section")
+                        )
+                    ),
+                    PreferenceCategory(
+                        key = "morphe_hide_description_learning_category",
+                        sorting = Sorting.UNSORTED,
+                        preferences = setOf(
+                            SwitchPreference("morphe_hide_course_progress_section"),
+                            SwitchPreference("morphe_hide_explore_course_section"),
+                            SwitchPreference("morphe_hide_key_concepts_section"),
+                            SwitchPreference("morphe_hide_quizzes_section")
+                        )
+                    )
                 )
             )
+        )
+
+        PreferenceScreen.COMMENTS_SECTION.addPreferences(
+            SwitchPreference("morphe_hide_comments_channel_guidelines"),
+            SwitchPreference("morphe_hide_comments_by_members_header"),
+            SwitchPreference("morphe_hide_comments_section"),
+            SwitchPreference("morphe_hide_comments_section_in_home_feed"),
+            SwitchPreference("morphe_hide_comments_community_guidelines"),
+            SwitchPreference("morphe_hide_comments_contexts"),
+            SwitchPreference("morphe_hide_comments_filter_bar_options", summary = true),
+            SwitchPreference("morphe_hide_comments_gifs_and_images", summary = true),
+            SwitchPreference("morphe_hide_comments_none_yet"),
+            SwitchPreference("morphe_hide_comments_preview_comment", summary = true),
+            SwitchPreference("morphe_hide_comments_preview_comment_cards", summary = true),
+            SwitchPreference("morphe_hide_comments_topics", summary = true),
+            SwitchPreference("morphe_hide_comments_visit_the_community_section")
+        )
+
+        PreferenceScreen.COMMENTS_BUTTONS.addPreferences(
+            SwitchPreference("morphe_hide_comments_create_a_short_button"),
+            SwitchPreference("morphe_hide_comments_dislike_button", titleKey = "morphe_hide_dislike_button_title"),
+            SwitchPreference("morphe_hide_comments_emoji_button"),
+            SwitchPreference("morphe_hide_comments_gif_button"),
+            SwitchPreference("morphe_hide_comments_info_button"),
+            SwitchPreference("morphe_hide_comments_menu_button", summary = true),
+            SwitchPreference("morphe_hide_comments_thanks_button", titleKey = "morphe_hide_thanks_button_title"),
+            SwitchPreference("morphe_hide_comments_timestamp_button"),
+            SwitchPreference("morphe_hide_comments_translate_button", titleKey = "morphe_hide_translate_button_title")
         )
 
         PreferenceScreen.COMMENTS.addPreferences(
@@ -191,34 +260,14 @@ val hideLayoutComponentsPatch = patch(
                     summary = true,
                     tag = "app.morphe.extension.shared.settings.preference.BulletPointSwitchPreference"
                 ),
-                TextPreference(
+                NonInteractivePreference(
                     "morphe_hide_comments_carousel_filter_strings",
-                    inputType = InputType.TEXT_MULTI_LINE
+                    summaryKey = null,
+                    tag = "app.morphe.extension.youtube.settings.preference.FilterNamesPreference",
+                    selectable = true
                 )
             ),
             SwitchPreference("morphe_disable_comment_replies_collapse", summary = true),
-            SwitchPreference("morphe_hide_comments_channel_guidelines"),
-            SwitchPreference("morphe_hide_comments_by_members_header"),
-            SwitchPreference("morphe_hide_comments_section"),
-            SwitchPreference("morphe_hide_comments_section_in_home_feed"),
-            SwitchPreference("morphe_hide_comments_community_guidelines"),
-            SwitchPreference("morphe_hide_comments_contexts"),
-            SwitchPreference("morphe_hide_comments_create_a_short_button"),
-            SwitchPreference("morphe_hide_comments_dislike_button", titleKey = "morphe_hide_dislike_button_title"),
-            SwitchPreference("morphe_hide_comments_emoji_button"),
-            SwitchPreference("morphe_hide_comments_filter_bar_options", summary = true),
-            SwitchPreference("morphe_hide_comments_gif_button"),
-            SwitchPreference("morphe_hide_comments_gifs_and_images", summary = true),
-            SwitchPreference("morphe_hide_comments_info_button"),
-            SwitchPreference("morphe_hide_comments_menu_button", summary = true),
-            SwitchPreference("morphe_hide_comments_none_yet"),
-            SwitchPreference("morphe_hide_comments_preview_comment", summary = true),
-            SwitchPreference("morphe_hide_comments_preview_comment_cards", summary = true),
-            SwitchPreference("morphe_hide_comments_thanks_button", titleKey = "morphe_hide_thanks_button_title"),
-            SwitchPreference("morphe_hide_comments_timestamp_button"),
-            SwitchPreference("morphe_hide_comments_topics", summary = true),
-            SwitchPreference("morphe_hide_comments_translate_button", titleKey = "morphe_hide_translate_button_title"),
-            SwitchPreference("morphe_hide_comments_visit_the_community_section"),
             SwitchPreference("morphe_sanitize_comments_highlighted_search_links", summary = true),
             PreferenceScreenPreference(
                 "morphe_live_chat_screen",
@@ -233,7 +282,8 @@ val hideLayoutComponentsPatch = patch(
                     SwitchPreference("morphe_hide_live_chat_thanks_button", titleKey = "morphe_hide_thanks_button_title"),
                     SwitchPreference("morphe_hide_live_chat_timed_reactions", summary = true),
                     SwitchPreference("morphe_hide_live_chat_tooltips", summary = true),
-                    SwitchPreference("morphe_hide_live_chat_top_fans_button")
+                    SwitchPreference("morphe_hide_live_chat_top_fans_button"),
+                    SwitchPreference("morphe_show_live_chat_all_messages", summary = true)
                 )
             )
         )
@@ -244,19 +294,22 @@ val hideLayoutComponentsPatch = patch(
             SwitchPreference("morphe_hide_channel_bar"),
             SwitchPreference("morphe_hide_channel_watermark"),
             SwitchPreference("morphe_hide_chapters_button"),
-            SwitchPreference("morphe_hide_crowdfunding_box"),
-            SwitchPreference("morphe_hide_emergency_box"),
             SwitchPreference("morphe_hide_in_this_video_button"),
-            SwitchPreference("morphe_hide_info_panels", summary = true),
             SwitchPreference("morphe_hide_join_membership_button", titleKey = "morphe_hide_join_button_title"),
             SwitchPreference("morphe_hide_live_chat_replay_button", summary = true),
-            SwitchPreference("morphe_hide_medical_panels"),
             SwitchPreference("morphe_hide_player_gesture_hints", summary = true),
-            SwitchPreference("morphe_hide_subscribers_community_guidelines"),
             SwitchPreference("morphe_hide_sync_button"),
             SwitchPreference("morphe_hide_tap_and_hold_gradient", summary = true),
             SwitchPreference("morphe_hide_video_title", summary = true),
             SwitchPreference("morphe_sanitize_video_subtitle", summary = true)
+        )
+
+        PreferenceScreen.PLAYER_PANELS.addPreferences(
+            SwitchPreference("morphe_hide_crowdfunding_box"),
+            SwitchPreference("morphe_hide_emergency_box"),
+            SwitchPreference("morphe_hide_info_panels", summary = true),
+            SwitchPreference("morphe_hide_medical_panels"),
+            SwitchPreference("morphe_hide_subscribers_community_guidelines")
         )
 
         if (is_20_31_or_greater) {
@@ -266,27 +319,40 @@ val hideLayoutComponentsPatch = patch(
                     sorting = Sorting.UNSORTED,
                     preferences = setOf(
                         SwitchPreference("morphe_hide_explore_button"),
-                        SwitchPreference("morphe_hide_shopping_menu"),
-                        SwitchPreference("morphe_hide_music_menu"),
-                        SwitchPreference("morphe_hide_movies_menu"),
-                        SwitchPreference("morphe_hide_hype_menu"),
-                        SwitchPreference("morphe_hide_live_menu"),
-                        SwitchPreference("morphe_hide_gaming_menu"),
-                        SwitchPreference("morphe_hide_news_menu"),
-                        SwitchPreference("morphe_hide_sports_menu"),
-                        SwitchPreference("morphe_hide_courses_menu"),
-                        SwitchPreference("morphe_hide_learning_menu"),
-                        SwitchPreference("morphe_hide_fashion_menu"),
-                        SwitchPreference("morphe_hide_podcasts_menu"),
-                        SwitchPreference("morphe_hide_playables_menu"),
-                        SwitchPreference("morphe_hide_memberships_menu"),
-                        SwitchPreference("morphe_hide_youtube_premium_menu"),
-                        SwitchPreference("morphe_hide_youtube_studio_menu"),
-                        SwitchPreference("morphe_hide_youtube_music_menu"),
-                        SwitchPreference("morphe_hide_youtube_kids_menu"),
-                        SwitchPreference("morphe_hide_youtube_create_menu"),
-                        SwitchPreference("morphe_hide_youtube_works_menu"),
-                        SwitchPreference("morphe_hide_privacy_tos_footer")
+                        SwitchPreference("morphe_hide_privacy_tos_footer"),
+                        PreferenceCategory(
+                            key = "morphe_explore_menu_sections_category",
+                            sorting = Sorting.UNSORTED,
+                            preferences = setOf(
+                                SwitchPreference("morphe_hide_shopping_menu"),
+                                SwitchPreference("morphe_hide_music_menu"),
+                                SwitchPreference("morphe_hide_movies_menu"),
+                                SwitchPreference("morphe_hide_hype_menu"),
+                                SwitchPreference("morphe_hide_live_menu"),
+                                SwitchPreference("morphe_hide_gaming_menu"),
+                                SwitchPreference("morphe_hide_news_menu"),
+                                SwitchPreference("morphe_hide_sports_menu"),
+                                SwitchPreference("morphe_hide_courses_menu"),
+                                SwitchPreference("morphe_hide_learning_menu"),
+                                SwitchPreference("morphe_hide_fashion_menu"),
+                                SwitchPreference("morphe_hide_podcasts_menu"),
+                                SwitchPreference("morphe_hide_posts_menu"),
+                                SwitchPreference("morphe_hide_playables_menu"),
+                                SwitchPreference("morphe_hide_memberships_menu")
+                            )
+                        ),
+                        PreferenceCategory(
+                            key = "morphe_explore_menu_apps_category",
+                            sorting = Sorting.UNSORTED,
+                            preferences = setOf(
+                                SwitchPreference("morphe_hide_youtube_premium_menu"),
+                                SwitchPreference("morphe_hide_youtube_studio_menu"),
+                                SwitchPreference("morphe_hide_youtube_music_menu"),
+                                SwitchPreference("morphe_hide_youtube_kids_menu"),
+                                SwitchPreference("morphe_hide_youtube_create_menu"),
+                                SwitchPreference("morphe_hide_youtube_works_menu")
+                            )
+                        )
                     )
                 )
             )
@@ -294,14 +360,52 @@ val hideLayoutComponentsPatch = patch(
 
         PreferenceScreen.FEED.addPreferences(
             PreferenceScreenPreference(
+                key = "morphe_unwatched_videos_screen",
+                sorting = Sorting.UNSORTED,
+                preferences = setOf(
+                    SwitchPreference("morphe_hide_watched_videos", summary = true),
+                    NonInteractivePreference(
+                        key = "morphe_watched_video_percentage",
+                        tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference",
+                        selectable = true
+                    ),
+                    SwitchPreference("morphe_unwatched_videos_button", summary = true),
+                    switchesDialogPreference(
+                        key = "morphe_unwatched_videos_screens",
+                        preferences = setOf(
+                            SwitchPreference("morphe_unwatched_videos_home"),
+                            SwitchPreference("morphe_unwatched_videos_subscriptions"),
+                            SwitchPreference("morphe_unwatched_videos_search"),
+                            SwitchPreference("morphe_unwatched_videos_channels")
+                        )
+                    ),
+                    screenInfoPreferenceCategory(
+                        key = "morphe_unwatched_videos_about_category",
+                        preferences = setOf(
+                            NonInteractivePreference(
+                                key = "morphe_unwatched_videos_about",
+                                titleKey = null,
+                                tag = "app.morphe.extension.shared.settings.preference.BulletPointPreference"
+                            )
+                        )
+                    )
+                )
+            ),
+            PreferenceScreenPreference(
                 key = "morphe_hide_keyword_content_screen",
                 sorting = Sorting.UNSORTED,
                 preferences = setOf(
-                    SwitchPreference("morphe_hide_keyword_content_home"),
-                    SwitchPreference("morphe_hide_keyword_content_subscriptions"),
-                    SwitchPreference("morphe_hide_keyword_content_search"),
-                    SwitchPreference("morphe_hide_keyword_content_comments"),
-                    SwitchPreference("morphe_hide_keyword_content_posts"),
+                    switchesDialogPreference(
+                        key = "morphe_hide_keyword_content_where",
+                        titleKey = "morphe_hide_where_title",
+                        preferences = setOf(
+                            SwitchPreference("morphe_hide_keyword_content_home"),
+                            SwitchPreference("morphe_hide_keyword_content_subscriptions"),
+                            SwitchPreference("morphe_hide_keyword_content_search"),
+                            SwitchPreference("morphe_hide_keyword_content_comments"),
+                            SwitchPreference("morphe_hide_keyword_content_posts"),
+                        )
+                    ),
                     TextPreference("morphe_hide_keyword_content_phrases", inputType = InputType.TEXT_MULTI_LINE),
                     PreferenceCategory(
                         key = "morphe_hide_keyword_content_stats_category",
@@ -330,9 +434,15 @@ val hideLayoutComponentsPatch = patch(
                 key = "morphe_hide_videos_by_views_screen",
                 sorting = Sorting.UNSORTED,
                 preferences = setOf(
-                    SwitchPreference("morphe_hide_videos_by_views_home"),
-                    SwitchPreference("morphe_hide_videos_by_views_search"),
-                    SwitchPreference("morphe_hide_videos_by_views_subscriptions"),
+                    switchesDialogPreference(
+                        key = "morphe_hide_videos_by_views_where",
+                        titleKey = "morphe_hide_where_title",
+                        preferences = setOf(
+                            SwitchPreference("morphe_hide_videos_by_views_home"),
+                            SwitchPreference("morphe_hide_videos_by_views_search"),
+                            SwitchPreference("morphe_hide_videos_by_views_subscriptions"),
+                        )
+                    ),
                     TextPreference("morphe_hide_videos_by_views_minimum", inputType = InputType.NUMBER),
                     TextPreference("morphe_hide_videos_by_views_maximum", inputType = InputType.NUMBER),
                     screenInfoPreferenceCategory(
@@ -351,9 +461,15 @@ val hideLayoutComponentsPatch = patch(
                 key = "morphe_hide_videos_by_duration_screen",
                 sorting = Sorting.UNSORTED,
                 preferences = setOf(
-                    SwitchPreference("morphe_hide_videos_by_duration_home"),
-                    SwitchPreference("morphe_hide_videos_by_duration_search"),
-                    SwitchPreference("morphe_hide_videos_by_duration_subscriptions"),
+                    switchesDialogPreference(
+                        key = "morphe_hide_videos_by_duration_where",
+                        titleKey = "morphe_hide_where_title",
+                        preferences = setOf(
+                            SwitchPreference("morphe_hide_videos_by_duration_home"),
+                            SwitchPreference("morphe_hide_videos_by_duration_search"),
+                            SwitchPreference("morphe_hide_videos_by_duration_subscriptions"),
+                        )
+                    ),
                     TextPreference("morphe_hide_videos_by_duration_minimum", inputType = InputType.NUMBER),
                     TextPreference("morphe_hide_videos_by_duration_maximum", inputType = InputType.NUMBER),
                     screenInfoPreferenceCategory(
@@ -368,7 +484,7 @@ val hideLayoutComponentsPatch = patch(
                     )
                 )
             ),
-            PreferenceScreenPreference(
+            switchesDialogPreference(
                 key = "morphe_hide_filter_bar_screen",
                 preferences = setOf(
                     SwitchPreference("morphe_hide_filter_bar_in_channel_page", titleKey = "morphe_hide_in_channel_page_title"),
@@ -384,9 +500,11 @@ val hideLayoutComponentsPatch = patch(
                 preferences = setOf(
                     noTitleUnsortedPreferenceCategory(
                         SwitchPreference("morphe_hide_channel_tab"),
-                        TextPreference(
+                        NonInteractivePreference(
                             "morphe_hide_channel_tab_filter_strings",
-                            inputType = InputType.TEXT_MULTI_LINE
+                            summaryKey = null,
+                            tag = "app.morphe.extension.youtube.settings.preference.FilterNamesPreference",
+                            selectable = true
                         )
                     ),
                     SwitchPreference("morphe_hide_community_button"),
@@ -401,62 +519,78 @@ val hideLayoutComponentsPatch = patch(
                     )
                 )
             ),
-            SwitchPreference("morphe_hide_album_cards", summary = true),
-            SwitchPreference("morphe_hide_artist_cards", summary = true),
-            SwitchPreference("morphe_hide_channel_buttons", summary = true),
-            SwitchPreference("morphe_hide_compact_banner", summary = true),
-            ListPreference("morphe_hide_expandable_card"),
             noTitleUnsortedPreferenceCategory(
                 SwitchPreference("morphe_hide_account_menu"),
-                TextPreference(
+                NonInteractivePreference(
                     "morphe_hide_account_menu_filter_strings",
-                    inputType = InputType.TEXT_MULTI_LINE
+                    summaryKey = null,
+                    tag = "app.morphe.extension.youtube.settings.preference.FilterNamesPreference",
+                    selectable = true
                 ),
-                SwitchPreference("morphe_hide_account_menu_badges"),
-                SwitchPreference("morphe_hide_account_menu_downloads"),
-                SwitchPreference("morphe_hide_account_menu_liked_videos"),
-                SwitchPreference("morphe_hide_account_menu_watch_later"),
-                SwitchPreference("morphe_hide_account_menu_privacy_tos_footer")
-            ),
-            SwitchPreference("morphe_hide_floating_microphone_button", summary = true),
+                switchesDialogPreference(
+                    key = "morphe_hide_account_menu_items",
+                    preferences = setOf(
+                        SwitchPreference("morphe_hide_account_menu_badges"),
+                        SwitchPreference("morphe_hide_account_menu_downloads"),
+                        SwitchPreference("morphe_hide_account_menu_liked_videos"),
+                        SwitchPreference("morphe_hide_account_menu_watch_later"),
+                        SwitchPreference("morphe_hide_account_menu_privacy_tos_footer")
+                    )
+                )
+            )
+        )
+
+        PreferenceScreen.FEED_SHELVES.addPreferences(
+            SwitchPreference("morphe_hide_album_cards", summary = true),
+            SwitchPreference("morphe_hide_artist_cards", summary = true),
+            SwitchPreference("morphe_hide_course_cards"),
             SwitchPreference("morphe_hide_history_shelf"),
             SwitchPreference("morphe_hide_horizontal_shelves", summary = true),
             SwitchPreference("morphe_hide_image_shelf", summary = true),
+            SwitchPreference("morphe_hide_live_streams", summary = true),
+            SwitchPreference("morphe_hide_members_only_videos", summary = true),
+            SwitchPreference("morphe_hide_mix_playlists"),
+            SwitchPreference("morphe_hide_movies_section"),
+            SwitchPreference("morphe_hide_playables", summary = true),
+            SwitchPreference("morphe_hide_playlist_cards"),
+            SwitchPreference("morphe_hide_podcast_cards"),
+            SwitchPreference("morphe_hide_search_term_thumbnails", summary = true),
+            SwitchPreference("morphe_hide_ticket_shelf"),
+            SwitchPreference("morphe_hide_web_search_results", summary = true),
+            SwitchPreference("morphe_hide_you_may_like_section")
+        )
+
+        PreferenceScreen.FEED_CHANNELS.addPreferences(
+            SwitchPreference("morphe_hide_channel_buttons", summary = true),
+            SwitchPreference("morphe_hide_compact_banner", summary = true),
+            ListPreference("morphe_hide_expandable_card"),
             SwitchPreference("morphe_hide_handle", summary = true),
+            SwitchPreference("morphe_hide_latest_videos_button", summary = true),
+            SwitchPreference("morphe_hide_notify_me_button", summary = true),
+            SwitchPreference("morphe_hide_show_more_button", summary = true),
+            SwitchPreference("morphe_hide_subscribed_channels_bar"),
+            SwitchPreference("morphe_hide_subscribed_channels_bar_names", summary = true),
+            SwitchPreference("morphe_hide_view_channel_button"),
+            SwitchPreference("morphe_hide_visit_channel_button"),
+            SwitchPreference("morphe_hide_visit_community_button")
+        )
+
+        PreferenceScreen.FEED_BANNERS.addPreferences(
+            SwitchPreference("morphe_hide_floating_microphone_button", summary = true),
+            SwitchPreference("morphe_hide_get_premium_button"),
             SwitchPreference(
                 "morphe_hide_help_feedback_menu",
                 titleKey = "morphe_hide_player_flyout_help_title",
                 summary = true
             ),
             SwitchPreference("morphe_hide_invite_to_message_card", summary = true),
-            SwitchPreference("morphe_hide_latest_videos_button", summary = true),
-            SwitchPreference("morphe_hide_live_streams", summary = true),
-            SwitchPreference("morphe_hide_members_only_videos", summary = true),
-            SwitchPreference("morphe_hide_mix_playlists"),
-            SwitchPreference("morphe_hide_movies_section"),
             SwitchPreference("morphe_hide_notifications_menu_header", summary = true),
-            SwitchPreference("morphe_hide_notify_me_button", summary = true),
-            SwitchPreference("morphe_hide_playables", summary = true),
-            SwitchPreference("morphe_hide_search_term_thumbnails", summary = true),
-            SwitchPreference("morphe_hide_show_more_button", summary = true),
-            SwitchPreference("morphe_hide_subscribed_channels_bar"),
-            SwitchPreference("morphe_hide_subscribed_channels_bar_names", summary = true),
             SwitchPreference("morphe_hide_surveys", summary = true),
-            SwitchPreference("morphe_hide_ticket_shelf"),
-            SwitchPreference("morphe_hide_unavailable_videos_hidden_banner", summary = true),
-            SwitchPreference("morphe_hide_web_search_results", summary = true)
-        )
-
-        PreferenceScreen.ADS.addPreferences(
-            SwitchPreference("morphe_hide_get_premium_button")
+            SwitchPreference("morphe_hide_unavailable_videos_hidden_banner", summary = true)
         )
 
         PreferenceScreen.APPEARANCE.addPreferences(
             SwitchPreference("morphe_hide_youtube_doodles", summary = true)
-        )
-
-        PreferenceScreen.FEED.addPreferences(
-            SwitchPreference("morphe_hide_you_may_like_section")
         )
 
         PreferenceScreen.FEED_THUMBNAILS.addPreferences(
@@ -475,7 +609,15 @@ val hideLayoutComponentsPatch = patch(
         )
 
         PreferenceScreen.FEED_POSTS.addPreferences(
-            SwitchPreference("morphe_hide_community_posts"),
+            switchesDialogPreference(
+                key = "morphe_hide_community_posts_screen",
+                titleKey = "morphe_hide_community_posts_title",
+                preferences = setOf(
+                    SwitchPreference("morphe_hide_community_posts_channel", titleKey = "morphe_hide_in_channel_page_title"),
+                    SwitchPreference("morphe_hide_community_posts_home", titleKey = "morphe_hide_shorts_home_title"),
+                    SwitchPreference("morphe_hide_community_posts_subscriptions", titleKey = "morphe_hide_shorts_subscriptions_title")
+                )
+            ),
             PreferenceScreenPreference(
                 key = "morphe_post_buttons_screen",
                 sorting = Sorting.UNSORTED,
@@ -493,9 +635,11 @@ val hideLayoutComponentsPatch = patch(
         PreferenceScreen.FEED_VIDEO_MENU.addPreferences(
             noTitleUnsortedPreferenceCategory(
                 SwitchPreference("morphe_hide_feed_flyout_menu"),
-                TextPreference(
+                NonInteractivePreference(
                     "morphe_hide_feed_flyout_menu_filter_strings",
-                    inputType = InputType.TEXT_MULTI_LINE
+                    summaryKey = null,
+                    tag = "app.morphe.extension.youtube.settings.preference.FilterNamesPreference",
+                    selectable = true
                 )
             )
         )
@@ -525,20 +669,35 @@ val hideLayoutComponentsPatch = patch(
         if (is_20_31_or_greater) {
             addLithoFilter(EXPLORE_MENU_FILTER)
         }
+        if (is_21_35_or_greater) {
+            // The A/B layout with tabs at the top of Home shows some items of the explore menu as tabs.
+            addBrowseResponseTabsHook("$EXPLORE_MENU_FILTER->filterBrowseTabs(Ljava/util/List;)Ljava/util/List;")
+        }
         addLithoFilter(COMMENTS_FILTER)
         addLithoFilter(KEYWORD_FILTER)
         addLithoFilter(VIEW_COUNT_FILTER)
         addLithoFilter(VIDEO_DURATION_FILTER)
+        addLithoFilter(WATCHED_VIDEO_FILTER)
+        // The rows of the channel pages have no video in the buffer of their path.
+        hookElement("$WATCHED_VIDEO_FILTER->filterElement")
+        hookToolBar("$UNWATCHED_VIDEOS_BUTTON->onToolbarIcon")
+        hookElement("$UNWATCHED_CHANNEL_BUTTON->onElementLoaded")
         addLithoFilter(CUSTOM_FILTER)
         addSpanFilter(SANITIZE_VIDEO_SUBTITLE_FILTER)
         addSpanFilter(SEARCH_LINKS_FILTER)
         hookElement("$KEYWORD_FILTER->onElementLoaded")
+        hookElement("$VIEW_COUNT_FILTER->onElementLoaded")
+        // The labels of the elements that RenderNext draws are not parts of their own.
+        hookElement("$LAYOUT_COMPONENTS_FILTER->hideVideoLabels")
+        hookElement("$LAYOUT_COMPONENTS_FILTER->hideChannelCardButtons")
         hookTreeNodeResult("$COMMENTS_FILTER->hideCommentsFilterBarOptions")
 
         // region hide mix playlists
 
-        // The mixes of the card layout have no url of the mix, and are hidden by their element.
-        hookElement("$LAYOUT_COMPONENTS_FILTER->hideMixCards")
+        // The mixes of the card layout have no url of the mix, and are hidden by their element,
+        // like the playlists, courses and podcasts of the card layout. The cards are hidden before
+        // the Feed card layout patch converts them to the classic layout, which has no content type.
+        hookElement("$LAYOUT_COMPONENTS_FILTER->hidePlaylistCards", beforeOtherHooks = true)
 
         ParseElementFromBufferFingerprint.let {
             // The conversion context parameter is reused before the filter is called.
@@ -554,10 +713,10 @@ val hideLayoutComponentsPatch = patch(
                 addInstructionsAtControlFlowLabel(
                     insertIndex,
                     """
-                        invoke-static/range { p3 .. p3 }, $LAYOUT_COMPONENTS_FILTER->filterMixPlaylists([B)Z
+                        invoke-static { p3 }, $LAYOUT_COMPONENTS_FILTER->filterMixPlaylists([B)Z
                         move-result t0
                         if-eqz t0, :show
-                        invoke-static/range { p2 .. p2 }, $LITHO_FILTER_EXTENSION_CLASS->removeFilteredElementListItem($EXTENSION_CONTEXT_INTERFACE)V
+                        invoke-static { p2 }, $LITHO_FILTER_EXTENSION_CLASS->removeFilteredElementListItem($EXTENSION_CONTEXT_INTERFACE)V
                         move-object/from16 v$returnEmptyComponentRegister, p1   # Required for 19.47
                         goto :return_empty_component
                         :show
@@ -626,7 +785,7 @@ val hideLayoutComponentsPatch = patch(
                 findInstructionIndicesReversedOrThrow(Opcode.RETURN_VOID).forEach { index ->
                     addInstructionsAtControlFlowLabel(
                         index,
-                        "invoke-direct/range { p0 .. p0 }, $helperMethod"
+                        "invoke-direct { p0 }, $helperMethod"
                     )
                 }
             }
@@ -679,15 +838,15 @@ val hideLayoutComponentsPatch = patch(
 
         // endregion
 
-        // region hide comment preview
-
-        hookLithoSpannableString(COMMENTS_FILTER)
-
-        // endregion
-
         // region hide page header buttons
 
         hookElement("$LAYOUT_COMPONENTS_FILTER->hidePageHeaderButtons")
+
+        // endregion
+
+        // region hide Subscriptions section header buttons
+
+        hookElement("$LAYOUT_COMPONENTS_FILTER->hideSubscriptionsHeaderButtons")
 
         // endregion
 
@@ -697,10 +856,19 @@ val hideLayoutComponentsPatch = patch(
 
         // endregion
 
+        // region hide expandable card of the videos
+
+        hookElement("$LAYOUT_COMPONENTS_FILTER->hideVideoExpandableCard")
+
+        // endregion
+
         // region hide view count and upload time of the cards
 
         // The cards show the view count and the upload time in parts of their own, which are removed from the element.
         hookElement("$LAYOUT_COMPONENTS_FILTER->hideCardMetadataParts")
+
+        // The RenderNext cards show them in the text below the title.
+        hookRenderNextSpannableString(LAYOUT_COMPONENTS_FILTER)
 
         // endregion
 
@@ -714,21 +882,15 @@ val hideLayoutComponentsPatch = patch(
 
         hookElement("$COMMENTS_FILTER->onCommentsLoaded")
 
+        // The title of the carousel scrolls its pages while the preview comment is hidden.
+        // Litho uses the touch listener of the view.
+        hookRenderNextTouch("$COMMENTS_FILTER->onRenderNextTouch(Landroid/view/ViewGroup;Landroid/view/MotionEvent;)Z")
+
         // endregion
 
         // region hide comments info button
 
-        InformationButtonFingerprint.let {
-            it.method.apply {
-                val checkCastIndex = it.instructionMatches[1].index
-                val viewRegister = getInstruction<OneRegisterInstruction>(checkCastIndex).registerA
-
-                addInstruction(
-                    checkCastIndex + 1,
-                    "invoke-static { v$viewRegister }, $COMMENTS_FILTER->hideCommentsInfoButton(Landroid/view/View;)V"
-                )
-            }
-        }
+        hookCommentsInfoButton("$COMMENTS_FILTER->hideCommentsInfoButton(Landroid/view/View;)V")
 
 
         //endregion
@@ -747,12 +909,15 @@ val hideLayoutComponentsPatch = patch(
 
         // region hide crowdfunding box
 
-        CrowdfundingBoxFingerprint.let {
-            it.method.injectHideViewCall(
-                it.instructionMatches.last().index,
-                LAYOUT_COMPONENTS_FILTER,
-                "hideCrowdfundingBox"
-            )
+        // 21.49+ does not have the layout.
+        if (!is_21_49_or_greater) {
+            CrowdfundingBoxFingerprint.let {
+                it.method.injectHideViewCall(
+                    it.instructionMatches.last().index,
+                    LAYOUT_COMPONENTS_FILTER,
+                    "hideCrowdfundingBox"
+                )
+            }
         }
 
         // endregion
@@ -830,8 +995,7 @@ val hideLayoutComponentsPatch = patch(
 
         if (is_21_11_or_greater) {
             // Hook every controller class, because a server flag chooses which one is used.
-            ShowFloatingMicrophoneButtonParentFingerprint.matchAll().forEach { parent ->
-                val classDef = parent.classDef
+            ShowFloatingMicrophoneButtonParentFingerprint.matchAllClasses().forEach { classDef ->
                 // matchAll, because match(classDef) keeps the first match and returns it for every class.
                 ShowFloatingMicrophoneButtonFingerprint.matchAll(classDef, 1..1)
                     .forEach { it.hideFloatingMicrophoneButton() }
@@ -931,12 +1095,71 @@ val hideLayoutComponentsPatch = patch(
             }
         }
 
+        // The videos of some lists, such as the watch history, are native views.
+        CompactVideoViewCountFingerprint.let {
+            it.method.apply {
+                val index = it.instructionMatches.last().index
+                val viewCountRegister = getInstruction<FiveRegisterInstruction>(index).registerC
+
+                addInstructionsAtControlFlowLabel(
+                    index,
+                    """
+                        invoke-static { v$viewCountRegister }, $LAYOUT_COMPONENTS_FILTER->hideCompactVideoViewCount(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;
+                        move-result-object v$viewCountRegister
+                    """
+                )
+            }
+        }
+
+        HistoryVideoViewCountFingerprint.let {
+            it.method.apply {
+                val concatIndex = it.instructionMatches.last().index
+                val textsRegister = getInstruction<FiveRegisterInstruction>(concatIndex).registerC
+
+                replaceInstruction(
+                    concatIndex,
+                    "invoke-static { v$textsRegister }, $LAYOUT_COMPONENTS_FILTER->concatHistoryVideoText([Ljava/lang/CharSequence;)Ljava/lang/CharSequence;"
+                )
+
+                val viewCountRegister = getInstruction<OneRegisterInstruction>(
+                    it.instructionMatches[3].index
+                ).registerA
+
+                // The view count is the whole text of a video without an upload time.
+                addInstructionsAtControlFlowLabel(
+                    it.instructionMatches.first().index,
+                    """
+                        invoke-static { v$viewCountRegister }, $LAYOUT_COMPONENTS_FILTER->hideCompactVideoViewCount(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;
+                        move-result-object v$viewCountRegister
+                    """
+                )
+            }
+        }
+
+        // The videos of the playlist panel of the player are native views.
+        getPlaylistPanelVideoInfoSetTextFingerprint(
+            PlaylistPanelVideoInfoConstructorFingerprint.instructionMatches.last().fieldReference
+        ).let {
+            it.method.apply {
+                val index = it.instructionMatches.last().index
+                val textRegister = getInstruction<FiveRegisterInstruction>(index).registerD
+
+                addInstructions(
+                    index,
+                    """
+                        invoke-static { v$textRegister }, $LAYOUT_COMPONENTS_FILTER->modifyPlaylistVideoMetadata(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;
+                        move-result-object v$textRegister
+                    """
+                )
+            }
+        }
+
         // endregion
 
         // region hide filter bar
 
         arrayOf(
-            if (is_20_31_or_greater) {
+            if (is_20_31_or_greater && !is_21_49_or_greater) {
                 FilterBarHeightFingerprint
             } else {
                 FilterBarHeightLegacyFingerprint
@@ -954,6 +1177,21 @@ val hideLayoutComponentsPatch = patch(
                         move-result v$sizeRegister
                     """
                 )
+            }
+        }
+
+        // The search results can also show the filter bar as a chip cloud item of the results list.
+        ChipCloudPresenterBindFingerprint.let {
+            it.method.apply {
+                it.instructionMatches.takeLast(2).forEach { match ->
+                    val addViewInstruction = match.getInstruction<FiveRegisterInstruction>()
+
+                    replaceInstruction(
+                        match.index,
+                        "invoke-static { v${addViewInstruction.registerC}, v${addViewInstruction.registerD} }, " +
+                                "$LAYOUT_COMPONENTS_FILTER->hideInSearch(Landroid/widget/FrameLayout;Landroid/view/View;)V"
+                    )
+                }
             }
         }
 
@@ -1083,7 +1321,7 @@ val hideLayoutComponentsPatch = patch(
 
                 addInstruction(
                     0,
-                    "invoke-direct/range { p0 .. p1 }, $helperMethod"
+                    "invoke-direct { p0, p1 }, $helperMethod"
                 )
             }
         }
@@ -1155,15 +1393,15 @@ val hideLayoutComponentsPatch = patch(
                 addInstructions(
                     addItemsIndex,
                     """
-                        invoke-static/range { v$itemsRegister .. v$itemsRegister }, $LAYOUT_COMPONENTS_FILTER->hideFlyoutMenuItems(Ljava/lang/Iterable;)Ljava/lang/Iterable;
+                        invoke-static { v$itemsRegister }, $LAYOUT_COMPONENTS_FILTER->hideFlyoutMenuItems(Ljava/lang/Iterable;)Ljava/lang/Iterable;
                         move-result-object v$itemsRegister
                     """
                 )
             }
         }
 
-        // The placeholder of a conditional item, such as the download item, is not filtered,
-        // otherwise the menu leaves it out and never shows the items it is replaced with in the background,
+        // The placeholder of a conditional item, such as the download item, is not filtered.
+        // Otherwise, the menu leaves it out and never shows the items it is replaced with in the background,
         // such as the items of a downloaded video. The items it is replaced with are filtered instead.
         ConditionalMenuItemResolvedFingerprint.let {
             it.method.apply {
@@ -1173,7 +1411,7 @@ val hideLayoutComponentsPatch = patch(
                 addInstructions(
                     streamIndex,
                     """
-                        invoke-static/range { v$itemsRegister .. v$itemsRegister }, $LAYOUT_COMPONENTS_FILTER->hideFlyoutMenuItems(Ljava/lang/Iterable;)Ljava/lang/Iterable;
+                        invoke-static { v$itemsRegister }, $LAYOUT_COMPONENTS_FILTER->hideFlyoutMenuItems(Ljava/lang/Iterable;)Ljava/lang/Iterable;
                         move-result-object v$itemsRegister
                         check-cast v$itemsRegister, Ljava/util/Collection;
                     """
@@ -1223,7 +1461,7 @@ val hideLayoutComponentsPatch = patch(
             if (is_21_20_or_greater) {
                 val addMethod = ChannelTabAddFingerprint.method
                 val channelTabBuilderMethod =
-                    if (is_21_25_or_greater) ChannelTabBuilderFingerprint.method
+                    if (is_21_25_or_greater) ChannelTabBuilderFingerprint.channelTabBuilderMethod()
                     else channelTabBuilderLegacyMethod
 
                 val targetIndex = addMethod.indexOfFirstInstructionReversedOrThrow(
@@ -1248,14 +1486,14 @@ val hideLayoutComponentsPatch = patch(
 
                 val protoInstruction = getInstruction<TwoRegisterInstruction>(protoObjectIndex)
                 val protoRegister = protoInstruction.registerA
-                val auluRegister = protoInstruction.registerB
-                val auluFieldRef = getInstruction<ReferenceInstruction>(
+                val tabRegister = protoInstruction.registerB
+                val protoFieldRef = getInstruction<ReferenceInstruction>(
                     protoObjectIndex
                 ).reference as FieldReference
 
                 // Some versions (21.36 - 21.41, 21.47+) read the tab proto from a typed field.
                 // Others read an Object field and cast it.
-                val isTypedProtoField = auluFieldRef.type != "Ljava/lang/Object;"
+                val isTypedProtoField = protoFieldRef.type != "Ljava/lang/Object;"
 
                 val insertIndex = if (isTypedProtoField) {
                     protoObjectIndex + 1
@@ -1281,7 +1519,7 @@ val hideLayoutComponentsPatch = patch(
                         invoke-interface { v$iteratorRegister }, Ljava/util/Iterator;->remove()V
                         goto :next_iterator
                         :ignore
-                        iget-object v$protoRegister, v$auluRegister, $auluFieldRef
+                        iget-object v$protoRegister, v$tabRegister, $protoFieldRef
                         $checkCastInstruction
                     """,
                     ExternalLabel("next_iterator", getInstruction(iteratorIndex))
@@ -1404,6 +1642,21 @@ val hideLayoutComponentsPatch = patch(
                 COMMENTS_FILTER,
                 "hideLiveChatScrollToBottomButton"
             )
+        }
+
+        // endregion
+
+        // region hide live chat timed reactions button
+
+        // 21.46+ shows the reactions button in the chat input bar, outside the Litho emoji panel.
+        if (is_21_46_or_greater) {
+            LiveChatHeartButtonContainerFingerprint.matchAll().forEach {
+                it.method.injectHideViewCall(
+                    it.instructionMatches.last().index,
+                    COMMENTS_FILTER,
+                    "hideLiveChatTimedReactionsButton"
+                )
+            }
         }
 
         // endregion
@@ -1560,6 +1813,31 @@ val hideLayoutComponentsPatch = patch(
                 iconTypeMatch.index,
                 "invoke-static { v$imageViewRegister, v$iconTypeRegister }, " +
                         "$COMMENTS_FILTER->hideLiveChatShopButton(Landroid/widget/ImageView;Ljava/lang/Enum;)V"
+            )
+        }
+
+        // endregion
+
+        // region show all live chat messages
+
+        // The chat filter is a parameter of the continuation the live chat starts with.
+        LiveChatControllerStartFingerprint.let {
+            val readContinuationData = it.instructionMatches[2]
+            val continuationDataRegister = readContinuationData.getInstruction<TwoRegisterInstruction>().registerA
+            val continuationField = mutableClassDefBy(readContinuationData.fieldReference.type)
+                .fields.single { field -> field.type == "Ljava/lang/String;" }
+
+            it.method.addInstructions(
+                readContinuationData.index + 1,
+                """
+                    if-eqz v$continuationDataRegister, :no_continuation_data
+                    iget-object t0, v$continuationDataRegister, $continuationField
+                    invoke-static { t0 }, $COMMENTS_FILTER->setLiveChatInitialFilter(Ljava/lang/String;)Ljava/lang/String;
+                    move-result-object t0
+                    iput-object t0, v$continuationDataRegister, $continuationField
+                    :no_continuation_data
+                    nop
+                """
             )
         }
 

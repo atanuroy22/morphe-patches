@@ -15,12 +15,15 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import app.morphe.extension.music.patches.lyrics.DownloadLyricsSync;
 import app.morphe.extension.music.patches.lyrics.LyricsAvailability;
+import app.morphe.extension.music.patches.lyrics.LyricsManager;
 import app.morphe.extension.music.patches.lyrics.model.Lyrics;
 import app.morphe.extension.music.patches.lyrics.model.LyricsLine;
 import app.morphe.extension.music.patches.lyrics.model.LyricsMerge;
 import app.morphe.extension.music.patches.lyrics.model.TrackInfo;
 import app.morphe.extension.music.patches.lyrics.requests.LyricsRequests;
+import app.morphe.extension.music.patches.lyrics.storage.DownloadedLyricsStore;
 import app.morphe.extension.music.patches.lyrics.storage.LyricsCache;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
@@ -30,7 +33,11 @@ import app.morphe.extension.shared.translation.TextTranslator;
 
 public final class LyricsTranslator {
 
-    private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /**
+     * Not a single thread, because a reasoning model can take minutes to answer and the next
+     * song's lyrics must not wait for it.
+     */
+    private static final ExecutorService executor = Executors.newCachedThreadPool();
 
     /**
      * A provider found nothing to translate, so the lyrics are already in the requested language.
@@ -119,13 +126,13 @@ public final class LyricsTranslator {
                 Settings.LYRICS_TRANSLATION_PROVIDERS.get(),
                 ProcessingProviders.TRANSLATION_ORDER);
         if (providers.isEmpty()) {
-            callback.onTranslated(null, false, false, null, false);
+            callback.onTranslated(null, false, false, null, false, null);
             return;
         }
 
         // Nothing is sent and no failure is reported, since no provider was asked.
         if (!LyricsLanguageDetector.needsTranslation(lyrics.lines(), language)) {
-            callback.onTranslated(null, false, false, null, true);
+            callback.onTranslated(null, false, false, null, true, null);
             return;
         }
 
@@ -135,14 +142,19 @@ public final class LyricsTranslator {
 
         // Embedded translation is already in memory, so keep the old synchronous result.
         if (ProcessingProviders.EMBEDDED.equals(providers.get(0)) && embedded != null) {
-            callback.onTranslated(embedded, false, false, null, false);
+            callback.onTranslated(embedded, false, false, null, false, null);
             return;
         }
 
+        // Translations of downloaded lyrics are saved with them, for offline playback.
+        final String videoId = DownloadLyricsSync.isEnabled()
+                ? LyricsManager.getInstance().getActiveVideoId()
+                : null;
         executor.execute(() -> {
             try {
                 // A later provider may still have a translation, so keep asking.
                 boolean unchanged = false;
+                String failureReason = null;
                 for (String provider : providers) {
                     try {
                         ProviderTranslation result = ProcessingProviders.EMBEDDED.equals(provider)
@@ -155,24 +167,48 @@ public final class LyricsTranslator {
                             continue;
                         }
                         if (result != null) {
+                            if (!ProcessingProviders.EMBEDDED.equals(provider)
+                                    && DownloadedLyricsStore.matchesLines(videoId, lines)) {
+                                DownloadedLyricsStore.saveTranslation(
+                                        videoId, language, result.lines());
+                            }
                             Utils.runOnMainThread(() -> callback.onTranslated(
                                     result.lines(), result.fromGoogle(), result.fromAI(),
-                                    result.model(), false));
+                                    result.model(), false, null));
                             return;
+                        }
+                        final String error = OpenAIClient.consumeLastError();
+                        if (error != null) {
+                            failureReason = error;
                         }
                     } catch (Exception ex) {
                         Logger.printInfo(() -> "translation provider failed: " + provider, ex);
                     }
                 }
                 final boolean alreadyInLanguage = unchanged;
+                final String reason = alreadyInLanguage ? null : failureReason;
                 Utils.runOnMainThread(() -> callback.onTranslated(
-                        null, false, false, null, alreadyInLanguage));
+                        null, false, false, null, alreadyInLanguage, reason));
             } catch (Exception ex) {
                 Logger.printInfo(() -> "translate failure", ex);
                 Utils.runOnMainThread(
-                        () -> callback.onTranslated(null, false, false, null, false));
+                        () -> callback.onTranslated(null, false, false, null, false, null));
             }
         });
+    }
+
+    /**
+     * Translates lyrics synchronously using one provider for background download prefetching.
+     * Reuses the same cache and validation rules as playback translation.
+     */
+    @Nullable
+    public static List<String> translateWithProviderForDownload(
+            String provider, TrackInfo track, String source, String language, List<String> lines) {
+        ProviderTranslation result = translateWithProvider(provider, track, source, language, lines);
+        if (result == null || result == UNCHANGED || !hasTranslation(result.lines(), lines)) {
+            return null;
+        }
+        return result.lines();
     }
 
     @Nullable
@@ -204,16 +240,24 @@ public final class LyricsTranslator {
         }
 
         final boolean deepl = ProcessingProviders.DEEPL.equals(provider);
-        if (!deepl && !ProcessingProviders.isAi(provider)) {
+        final boolean onDevice = ProcessingProviders.isOnDevice(provider);
+        if (!deepl && !ProcessingProviders.isAi(provider) && !onDevice) {
             return null;
         }
+        final LyricsAiEndpointConfig.Endpoint endpoint = LyricsAiEndpointConfig.effective(
+                LyricsAiEndpointConfig.Feature.TRANSLATION);
+        // The on-device provider has no cloud endpoint; its cache key is derived from the
+        // provider and model name in LyricsCache instead.
+        final String aiModel = onDevice
+                ? app.morphe.extension.assistant.LyricsGenerativeAiBridge.modelName()
+                : endpoint.model();
 
         List<String> aiCached = LyricsCache.getTranslationAI(
                 track, source, language, lines, provider);
         if (hasTranslation(aiCached, lines)) {
             // The cache key includes the model that produced it; DeepL has no model.
             return new ProviderTranslation(sanitizeTranslation(aiCached), false, true,
-                    deepl ? "DeepL" : Settings.LYRICS_AI_MODEL.get());
+                    deepl ? "DeepL" : aiModel);
         }
         if (isSameAsSource(aiCached, lines)) {
             return UNCHANGED;
@@ -221,7 +265,7 @@ public final class LyricsTranslator {
 
         ProcessingProviders.Result ai = deepl
                 ? deepLTranslate(lines, language)
-                : ProcessingProviders.mapLines(provider, OpenAIClient.renderPrompt(
+                : ProcessingProviders.mapLines(provider, endpoint, OpenAIClient.renderPrompt(
                 Settings.LYRICS_AI_TRANSLATION_PROMPT.get(), "translation",
                 language, track.title(), track.artist(), lines), lines);
         if (ai == null) {
@@ -323,12 +367,13 @@ public final class LyricsTranslator {
 
     public interface Callback {
         /**
-         * @param skipped The lyrics are already in the requested language, so a caller reports
-         *                nothing to do instead of a failure.
+         * @param skipped       The lyrics are already in the requested language, so a caller
+         *                      reports nothing to do instead of a failure.
+         * @param failureReason Why the AI endpoint refused, when it was asked and failed.
          */
         void onTranslated(@Nullable List<String> translatedLines,
                           boolean fromGoogle, boolean fromAI, @Nullable String aiModel,
-                          boolean skipped);
+                          boolean skipped, @Nullable String failureReason);
     }
 
     private record ProviderTranslation(List<String> lines, boolean fromGoogle,

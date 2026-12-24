@@ -574,14 +574,14 @@ public final class RedditSettingsStyle {
     /**
      * Color of section headers ("GENERAL", "ADS", etc.).
      */
-    private static int headerColor() {
+    public static int headerColor() {
         return palette().header;
     }
 
     /**
      * Color of subtitles, the caret, and the unchecked toggle knob.
      */
-    private static int secondaryColor() {
+    public static int secondaryColor() {
         return palette().secondary;
     }
 
@@ -1110,6 +1110,24 @@ public final class RedditSettingsStyle {
     }
 
     /**
+     * @return The text color of the settings dialog and its sub-pages.
+     */
+    public static int getSettingsTextColor() {
+        return isModernStyle()
+                ? getTextColor()
+                : ThemeUtils.getAppForegroundColor();
+    }
+
+    /**
+     * @return The color of summaries and other secondary text of the settings dialog and its sub-pages.
+     */
+    public static int getSettingsSecondaryTextColor() {
+        return isModernStyle()
+                ? secondaryColor()
+                : ThemeUtils.getDialogSecondaryTextColor();
+    }
+
+    /**
      * Makes a settings dialog window fill the screen, with system bars colored like the settings.
      */
     public static void styleWindow(Window window) {
@@ -1142,9 +1160,7 @@ public final class RedditSettingsStyle {
     public static Toolbar createToolbar(Context context, CharSequence title, Runnable onBack) {
         final boolean modernStyle = isModernStyle();
         // Icons use the text color of the rows, the title is white or black like the app titles.
-        final int appForegroundColor = modernStyle
-                ? getTextColor()
-                : ThemeUtils.getAppForegroundColor();
+        final int appForegroundColor = getSettingsTextColor();
         final int titleColor = modernStyle
                 ? getTitleColor()
                 : appForegroundColor;

@@ -197,6 +197,7 @@
         <item>@string/morphe_glass_navigation_bar_preset_entry_material</item>
         <item>@string/morphe_glass_navigation_bar_preset_entry_one_ui</item>
         <item>@string/morphe_glass_navigation_bar_preset_entry_color_os</item>
+        <item>@string/morphe_glass_navigation_bar_preset_entry_harmony_os</item>
     </string-array>
     <string-array name="morphe_glass_navigation_bar_preset_entry_values" translatable="false">
         <item>CUSTOM</item>
@@ -205,6 +206,7 @@
         <item>MATERIAL</item>
         <item>ONE_UI</item>
         <item>COLOR_OS</item>
+        <item>HARMONY_OS</item>
     </string-array>
     <string-array name="morphe_glass_navigation_bar_color_entries">
         <item>@string/morphe_glass_navigation_bar_color_entry_auto</item>
@@ -215,6 +217,14 @@
         <item>AUTO</item>
         <item>LIGHT</item>
         <item>DARK</item>
+    </string-array>
+    <string-array name="morphe_glass_navigation_bar_search_side_entries">
+        <item>@string/morphe_glass_navigation_bar_search_side_entry_right</item>
+        <item>@string/morphe_glass_navigation_bar_search_side_entry_left</item>
+    </string-array>
+    <string-array name="morphe_glass_navigation_bar_search_side_entry_values" translatable="false">
+        <item>END</item>
+        <item>START</item>
     </string-array>
     <string-array name="morphe_glass_navigation_bar_style_entries">
         <item>@string/morphe_glass_navigation_bar_style_entry_tinted</item>
@@ -257,5 +267,59 @@
         <item>DEFAULT</item>
         <item>MENU</item>
         <item>MENU_AND_HOLD</item>
+    </string-array>
+
+    <!-- layout.viewedposts.hideViewedPostsPatch -->
+    <string-array name="morphe_hide_viewed_posts_entries">
+        <item>@string/morphe_hide_viewed_posts_entry_off</item>
+        <item>@string/morphe_hide_viewed_posts_entry_opened</item>
+        <item>@string/morphe_hide_viewed_posts_entry_opened_or_seen</item>
+    </string-array>
+    <string-array name="morphe_hide_viewed_posts_entry_values" translatable="false">
+        <item>OFF</item>
+        <item>OPENED</item>
+        <item>OPENED_OR_SEEN</item>
+    </string-array>
+
+    <!-- layout.swipeposts.swipePostsPatch -->
+    <string-array name="morphe_swipe_posts_right_entries">
+        <item>@string/morphe_swipe_posts_action_entry_none</item>
+        <item>@string/morphe_swipe_posts_action_entry_save</item>
+        <item>@string/morphe_swipe_posts_action_entry_hide</item>
+        <item>@string/morphe_swipe_posts_action_entry_viewed</item>
+        <item>@string/morphe_swipe_posts_action_entry_follow</item>
+        <item>@string/morphe_swipe_posts_action_entry_show_fewer</item>
+        <item>@string/morphe_swipe_posts_action_entry_report</item>
+        <item>@string/morphe_swipe_posts_action_entry_menu</item>
+    </string-array>
+    <string-array name="morphe_swipe_posts_right_entry_values" translatable="false">
+        <item>NONE</item>
+        <item>SAVE</item>
+        <item>HIDE</item>
+        <item>VIEWED</item>
+        <item>FOLLOW</item>
+        <item>SHOW_FEWER</item>
+        <item>REPORT</item>
+        <item>MENU</item>
+    </string-array>
+    <string-array name="morphe_swipe_posts_left_entries">
+        <item>@string/morphe_swipe_posts_action_entry_none</item>
+        <item>@string/morphe_swipe_posts_action_entry_save</item>
+        <item>@string/morphe_swipe_posts_action_entry_hide</item>
+        <item>@string/morphe_swipe_posts_action_entry_viewed</item>
+        <item>@string/morphe_swipe_posts_action_entry_follow</item>
+        <item>@string/morphe_swipe_posts_action_entry_show_fewer</item>
+        <item>@string/morphe_swipe_posts_action_entry_report</item>
+        <item>@string/morphe_swipe_posts_action_entry_menu</item>
+    </string-array>
+    <string-array name="morphe_swipe_posts_left_entry_values" translatable="false">
+        <item>NONE</item>
+        <item>SAVE</item>
+        <item>HIDE</item>
+        <item>VIEWED</item>
+        <item>FOLLOW</item>
+        <item>SHOW_FEWER</item>
+        <item>REPORT</item>
+        <item>MENU</item>
     </string-array>
 </resources>

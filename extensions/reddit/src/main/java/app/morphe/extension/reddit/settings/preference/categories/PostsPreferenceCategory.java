@@ -15,12 +15,13 @@ import app.morphe.extension.reddit.patches.CopyTextPatch;
 import app.morphe.extension.reddit.patches.DisablePostDetailSwipePatch;
 import app.morphe.extension.reddit.patches.DoubleTapUpvotePatch;
 import app.morphe.extension.reddit.patches.FlipPostActionBarPatch;
-import app.morphe.extension.reddit.patches.FullScreenReplyPatch;
 import app.morphe.extension.reddit.patches.HidePostButtonsPatch;
 import app.morphe.extension.reddit.patches.HideRelatedPostsSectionPatch;
 import app.morphe.extension.reddit.patches.PostSidePanelPatch;
 import app.morphe.extension.reddit.patches.QuickButtonsPatch;
+import app.morphe.extension.reddit.patches.SwipePostsPatch;
 import app.morphe.extension.reddit.patches.SwipeUpForCommentsPatch;
+import app.morphe.extension.reddit.patches.VolumeKeyNavigationPatch;
 import app.morphe.extension.reddit.settings.Settings;
 import app.morphe.extension.reddit.settings.preference.BooleanSettingPreference;
 import app.morphe.extension.reddit.settings.preference.PostSidePanelWidthPreference;
@@ -42,8 +43,9 @@ public class PostsPreferenceCategory extends ConditionalPreferenceCategory {
                 SwipeUpForCommentsPatch.isPatchIncluded() ||
                 DoubleTapUpvotePatch.isPatchIncluded() ||
                 PostSidePanelPatch.isPatchIncluded() ||
-                FullScreenReplyPatch.isPatchIncluded() ||
                 CopyTextPatch.isPatchIncluded() ||
+                VolumeKeyNavigationPatch.isPatchIncluded() ||
+                SwipePostsPatch.isPatchIncluded() ||
                 HideRelatedPostsSectionPatch.isPatchIncluded();
     }
 
@@ -55,8 +57,6 @@ public class PostsPreferenceCategory extends ConditionalPreferenceCategory {
                 group -> addGesturesPreferences(context, group));
         addSection(context, "morphe_posts_section_reading_title",
                 group -> addReadingPreferences(context, group));
-        addSection(context, "morphe_posts_section_post_page_title",
-                group -> addPostPageSectionsPreferences(context, group));
     }
 
     private void addButtonsPreferences(Context context, PreferenceGroup group) {
@@ -145,6 +145,28 @@ public class PostsPreferenceCategory extends ConditionalPreferenceCategory {
                     Settings.DOUBLE_TAP_UPVOTE
             ));
         }
+
+        if (VolumeKeyNavigationPatch.isPatchIncluded()) {
+            group.addPreference(new BooleanSettingPreference(
+                    context,
+                    Settings.VOLUME_KEY_NAVIGATION
+            ));
+        }
+
+        if (SwipePostsPatch.isPatchIncluded()) {
+            group.addPreference(new BooleanSettingPreference(
+                    context,
+                    Settings.SWIPE_POSTS
+            ));
+            addIndentedPreference(group, new CustomDialogListPreference(
+                    context,
+                    Settings.SWIPE_POSTS_RIGHT
+            ));
+            addIndentedPreference(group, new CustomDialogListPreference(
+                    context,
+                    Settings.SWIPE_POSTS_LEFT
+            ));
+        }
     }
 
     private void addReadingPreferences(Context context, PreferenceGroup group) {
@@ -162,12 +184,9 @@ public class PostsPreferenceCategory extends ConditionalPreferenceCategory {
                     context,
                     Settings.POST_SIDE_PANEL_DIM
             ));
-        }
-
-        if (FullScreenReplyPatch.isPatchIncluded()) {
             group.addPreference(new BooleanSettingPreference(
                     context,
-                    Settings.FULL_SCREEN_REPLY
+                    Settings.POST_BOTTOM_SHEET
             ));
         }
 
@@ -177,9 +196,7 @@ public class PostsPreferenceCategory extends ConditionalPreferenceCategory {
                     Settings.COPY_TEXT
             ));
         }
-    }
 
-    private void addPostPageSectionsPreferences(Context context, PreferenceGroup group) {
         if (HideRelatedPostsSectionPatch.isPatchIncluded()) {
             group.addPreference(new BooleanSettingPreference(
                     context,
