@@ -56,8 +56,6 @@ module.exports = {
         assets: [
           'CHANGELOG.md',
           'gradle.properties',
-          'patches-bundle.json',
-          'patches-list.json',
           'README.md'
         ],
         message: 'chore: Release v${nextRelease.version} [skip ci]\n\n${nextRelease.notes}'
@@ -72,6 +70,12 @@ module.exports = {
           }
         ],
         successComment: false
+      }
+    ],
+    [
+      '@semantic-release/exec',
+      {
+        successCmd: "git add patches-bundle.json patches-list.json \\\n          && git commit -m \"chore: Publish v${nextRelease.version} in patches-bundle.json and patches-list.json [skip ci]\" \\\n          && git pull --rebase --autostash origin ${branch.name} \\\n          && git push origin HEAD:${branch.name}"
       }
     ],
     // Only run backmerge on the upstream MorpheApp repository
