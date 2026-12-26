@@ -1,3 +1,9 @@
+## [2.8.2](https://github.com/atanuroy22/morphe-patches/compare/v2.8.1...v2.8.2) (2026-12-26)
+
+### 🐛 Bug Fixes
+
+* restore fork package names and display text overrides ([3846b4f](https://github.com/atanuroy22/morphe-patches/commit/3846b4ff9c9672be47b91a1ef3093ca899d2cc7a))
+
 ## [2.8.1](https://github.com/atanuroy22/morphe-patches/compare/v2.8.0...v2.8.1) (2026-12-25)
 
 ### 🐛 Bug Fixes
