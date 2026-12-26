@@ -9,6 +9,9 @@
 
 ### Fork customizations
 
+* Stop `fixMicroGPackageName` in `MicroGSupportPatch.kt` from forcing the `app.morphe.` prefix onto the fork's configured YouTube (`com.google.android.apps.youtube.kids`) and YouTube Music (`app.revanced.android.apps.youtube.music`) package names, and update `FixMicroGPackageNameTest.kt` to match.
+* Restore missing YouTube and shared display-text overrides in `youtube/strings.xml` and `shared/strings.xml` (`Premium Youtube`, `YT Premium`, `Premium`, `Extra Settings`, `Premium Settings`, and queue/debug labels) that were lost during the v2.5.0 merge.
+
 Fork changes on top of upstream `v2.8.0`:
 
 * Preserve the preferred YouTube and YouTube Music package names, Premium branding, Original icons, downloader controls, playback, feed, seekbar, swipe and disabled update-notice defaults.

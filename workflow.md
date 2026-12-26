@@ -86,6 +86,13 @@ Global patch behavior
 YouTube defaults to enforce
 1. MORPHE Youtube package name
    - Set MORPHE_YOUTUBE_PACKAGE_NAME to com.google.android.apps.youtube.kids in morphe-patches\patches\src\main\kotlin\app\morphe\patches\youtube\misc\gms\Constants.kt
+   - Note: upstream v2.8.0 added `fixMicroGPackageName()` in
+     `patches/src/main/kotlin/app/morphe/patches/shared/misc/gms/MicroGSupportPatch.kt` to prepend
+     `app.morphe.` to non-original package names for Morphe MicroG 8.0. The fork overrides
+     `fixMicroGPackageName` to return `packageName` unchanged (and updates
+     `patches/src/test/kotlin/app/morphe/patches/shared/misc/gms/FixMicroGPackageNameTest.kt`)
+     so the configured package names are preserved. Note that Morphe MicroG 8.0 / stream spoofing
+     upstream expects the `app.morphe.` prefix if using Morphe's MicroG 8.0 API spoofing.
 
 2. External downloader
    - Disable Override download action button. morphe_download_mode = DownloadMode.DEFAULT
@@ -183,8 +190,21 @@ Expected files to modify
 - SharedYouTubeSettings.java
 - Settings.java
 - strings.xml
-  - Update UI display text from Morphe to Premium Youtube (settings button labels, import/export text, Android VR note, morphe_settings_title to Extra Settings).
+  - `values/youtube/strings.xml`: `morphe_custom_branding_name_entry_2` = `Premium Youtube`,
+    `morphe_custom_branding_name_entry_3` = `YT Premium`, `morphe_header_logo_entry_4` = `Premium`,
+    `morphe_show_settings_button_type_summary` (`Extra Settings`), `morphe_queue_flyout_title`,
+    `morphe_queue_type_entry_3`, `morphe_queue_type_entry_4`, `morphe_queue_manager_playlist_title`.
+  - `values/shared/strings.xml`: `morphe_settings_title` = `Extra Settings`,
+    `morphe_settings_import_reset`, `morphe_settings_search_idle_description`,
+    `morphe_settings_name_title`, `morphe_show_menu_icons_title`, `morphe_language_title`,
+    `morphe_pref_import_export_summary`, `morphe_settings_about_update_hint`,
+    `morphe_debug_toast_on_error_title`, `morphe_debug_toast_on_error_user_dialog_message`,
+    `morphe_debug_export_logs_summary`.
+  - `values/shared-youtube/strings.xml`: Android VR and web sign-in `Premium Youtube` messages.
+  - `values/music/strings.xml`: `morphe_custom_branding_name_entry_2` = `YT Music Premium`,
+    `morphe_custom_branding_name_entry_3` = `Music Premium`, `morphe_header_logo_entry_2` = `Premium`.
   - `morphe_settings_submenu_title` was removed upstream; do not recreate it. Keep Premium Settings display text where the current resources still use it.
+- MicroGSupportPatch.kt & FixMicroGPackageNameTest.kt (preserve configured package names without forced `app.morphe.` prefix)
 - CustomBrandingPatch.java (extensions/shared-youtube/.../patches/CustomBrandingPatch.java -
   getDefaultAppNameIndex() = 2 and getDefaultIconStyle() = BrandingTheme.ORIGINAL)
 - BaseCustomBrandingPatch.kt (patches/src/main/kotlin/app/morphe/patches/shared/layout/branding/BaseCustomBrandingPatch.kt -

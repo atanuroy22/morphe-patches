@@ -72,17 +72,12 @@ internal const val GMS_CORE_VENDOR_GROUP_ID = "app.morphe"
 private const val MORPHE_PACKAGE_NAME_PREFIX = "$GMS_CORE_VENDOR_GROUP_ID."
 
 /**
- * Adds [MORPHE_PACKAGE_NAME_PREFIX] if [packageName] does not have it and is not [originalPackageName].
+ * Returns [packageName] as configured without forcing [MORPHE_PACKAGE_NAME_PREFIX].
  *
- * @param packageName A valid package name.
- * @param originalPackageName The package name of the app before patching.
+ * Fork customization: preserves the configured YouTube and YouTube Music package names
+ * (`com.google.android.apps.youtube.kids` and `app.revanced.android.apps.youtube.music`).
  */
-internal fun fixMicroGPackageName(packageName: String, originalPackageName: String) =
-    if (packageName == originalPackageName || packageName.startsWith(MORPHE_PACKAGE_NAME_PREFIX)) {
-        packageName
-    } else {
-        MORPHE_PACKAGE_NAME_PREFIX + packageName
-    }
+internal fun fixMicroGPackageName(packageName: String, originalPackageName: String) = packageName
 
 /**
  * @return The package name of "Clone app", or [toPackageNameDefault] if none is specified. If MicroG does
