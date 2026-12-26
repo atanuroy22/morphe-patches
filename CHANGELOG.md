@@ -4,6 +4,11 @@
 
 * restore fork package names and display text overrides ([3846b4f](https://github.com/atanuroy22/morphe-patches/commit/3846b4ff9c9672be47b91a1ef3093ca899d2cc7a))
 
+### Fork customizations
+
+* Stop `fixMicroGPackageName` in `MicroGSupportPatch.kt` from forcing the `app.morphe.` prefix onto the fork's configured YouTube (`com.google.android.apps.youtube.kids`) and YouTube Music (`app.revanced.android.apps.youtube.music`) package names, and update `FixMicroGPackageNameTest.kt` to match.
+* Restore missing YouTube and shared display-text overrides in `youtube/strings.xml` and `shared/strings.xml` (`Premium Youtube`, `YT Premium`, `Premium`, `Extra Settings`, `Premium Settings`, and queue/debug labels) that were lost during the v2.5.0 merge.
+
 ## [2.8.1](https://github.com/atanuroy22/morphe-patches/compare/v2.8.0...v2.8.1) (2026-12-25)
 
 ### 🐛 Bug Fixes
@@ -11,12 +16,7 @@
 * **branding:** add missing getDefaultIconStyle declaration ([1234ea6](https://github.com/atanuroy22/morphe-patches/commit/1234ea69ec48eabd9a114e1a04b60e8ea35d5c3a))
 * restore NonInteractivePreference import in SettingsPatch ([87cf05c](https://github.com/atanuroy22/morphe-patches/commit/87cf05c1d9bf4a2f70e63260035c7fb30b10fcd5))
 
-# Unreleased
-
 ### Fork customizations
-
-* Stop `fixMicroGPackageName` in `MicroGSupportPatch.kt` from forcing the `app.morphe.` prefix onto the fork's configured YouTube (`com.google.android.apps.youtube.kids`) and YouTube Music (`app.revanced.android.apps.youtube.music`) package names, and update `FixMicroGPackageNameTest.kt` to match.
-* Restore missing YouTube and shared display-text overrides in `youtube/strings.xml` and `shared/strings.xml` (`Premium Youtube`, `YT Premium`, `Premium`, `Extra Settings`, `Premium Settings`, and queue/debug labels) that were lost during the v2.5.0 merge.
 
 Fork changes on top of upstream `v2.8.0`:
 
